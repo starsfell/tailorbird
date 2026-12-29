@@ -11,6 +11,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_CONTENTS="$(cd "$HERE/.." && pwd)"
 RES="$APP_CONTENTS/Resources"
 PORT=7891
+# Version stamp: a new build opens a new address, so the browser can't show a
+# cached page from the previous version.
+URL="http://127.0.0.1:$PORT/?v=$(stat -f %m "$RES/frontend_dist/index.html" 2>/dev/null || echo 0)"
 
 # Per-user writable data lives outside the read-only .app bundle.
 DATA_DIR="${TAILORBIRD_DATA_DIR:-$HOME/Library/Application Support/tailorbird}"
@@ -20,7 +23,7 @@ LOG="$DATA_DIR/tailorbird.log"
 # If the backend is already up (user clicked the icon a second time), just
 # bounce the browser and exit.
 if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-  open "http://127.0.0.1:$PORT" || true
+  open "$URL" || true
   exit 0
 fi
 
@@ -44,7 +47,7 @@ disown
 # Wait up to ~30s for /api/health.
 for _ in $(seq 1 60); do
   if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-    open "http://127.0.0.1:$PORT" || true
+    open "$URL" || true
     exit 0
   fi
   sleep 0.5

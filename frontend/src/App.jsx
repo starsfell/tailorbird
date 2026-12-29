@@ -15,6 +15,7 @@ import { HomeView } from './HomeView.jsx'
 import { PickView } from './PickView.jsx'
 import { GRADES } from './grades.js'
 import { FolderSelectionToolbar, useFolderSelection } from './FolderSelection.jsx'
+import { ScanProgress } from './ScanProgress.jsx'
 
 const REFINE_TAG = '精修'   // 批量打"精修"标签 / 移动到「精修」子文件夹用的固定标签名
 const KEEP_TAG = '保留'     // 批量打"保留"标签用的固定标签名
@@ -668,6 +669,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [view, shots, selected, detail, compare, tagDialogIds, stackDialogOpen, tab, viewShots, allTags])
 
+  const scanActive = ['scanning', 'analyzing', 'clustering', 'ai_analyzing'].includes(scanStatus?.phase)
   const statusText = [
     scanStatus
       ? `${PHASE_LABEL[scanStatus.phase] || scanStatus.phase}${scanStatus.total ? ` ${scanStatus.done}/${scanStatus.total}` : ''}`
@@ -782,7 +784,9 @@ export default function App() {
           <button className="danger" onClick={onCancelScan} title="停止当前扫描(已分析的照片会保留)">停止</button>
         )}
         <button onClick={onRerunAi} disabled={busy || folderActionBusy || !folder} title="只重跑 AI,不重新扫描">重跑 AI</button>
-        <div className="status">{statusText}</div>
+        {scanActive
+          ? <ScanProgress status={scanStatus} label={PHASE_LABEL[scanStatus.phase]} />
+          : <div className="status">{statusText}</div>}
         <div className="tabs">
           <button className={tab === 'grid' ? 'active' : ''} onClick={() => setTab('grid')}>网格</button>
           <button className={tab === 'pick' ? 'active' : ''} onClick={openPick} title="网格多选后按 Y 进入选片(大格子看姿态/构图,打 A/B/C/D)">
@@ -1055,7 +1059,7 @@ export default function App() {
           ) : shots.length === 0 ? (
             <div className="empty">
               {busy
-                ? `正在扫描…${statusText ? '  ' + statusText : ''}  ·  熄屏没关系,但请不要合上电脑盖子`
+                ? '正在扫描…  熄屏没关系,但请不要合上电脑盖子'
                 : folder ? '没有照片。点击扫描开始。' : '请输入照片目录路径并扫描。'}
             </div>
           ) : tab === 'grid' ? (

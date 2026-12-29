@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import queue
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +57,74 @@ _FOCUS_TAGS = [
 ]
 
 
+_READ_ARGS = ["-j", "-n", "-charset", "iptc=UTF8", *_BASIC_TAGS, *_FOCUS_TAGS]
+
+
+class ExifPool:
+    """Persistent exiftool processes (-stay_open) for bulk reads: starting
+    exiftool costs ~100 ms per file, reusing it a few ms. Thread-safe; any
+    trouble with a process falls back to a one-shot read_exif()."""
+
+    def __init__(self) -> None:
+        self._idle: queue.SimpleQueue = queue.SimpleQueue()
+        self._all: list[subprocess.Popen] = []
+        self._lock = threading.Lock()
+
+    def __enter__(self) -> "ExifPool":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        for proc in self._all:
+            try:
+                proc.communicate(b"-stay_open\nFalse\n", timeout=3)
+            except Exception:
+                proc.kill()
+
+    def _get(self) -> subprocess.Popen:
+        try:
+            return self._idle.get_nowait()
+        except queue.Empty:
+            proc = subprocess.Popen(
+                [EXIFTOOL_BIN, "-stay_open", "True", "-@", "-"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+            with self._lock:
+                self._all.append(proc)
+            return proc
+
+    def read(self, path: Path) -> dict[str, Any]:
+        if "\n" in str(path):  # args are newline-separated
+            return read_exif(path)
+        proc = None
+        try:
+            proc = self._get()
+            timer = threading.Timer(15, proc.kill)
+            timer.start()
+            try:
+                proc.stdin.write("\n".join([*_READ_ARGS, str(path), "-execute\n"]).encode())
+                proc.stdin.flush()
+                buf = []
+                while True:
+                    line = proc.stdout.readline()
+                    if not line:
+                        raise OSError("exiftool exited")
+                    if line.strip() == b"{ready}":
+                        break
+                    buf.append(line)
+            finally:
+                timer.cancel()
+            self._idle.put(proc)
+        except (OSError, ValueError):
+            if proc is not None:
+                proc.kill()
+            return read_exif(path)
+        try:
+            data = json.loads(b"".join(buf).decode("utf-8", "replace") or "[]")
+            return data[0] if data else {}
+        except json.JSONDecodeError:
+            return {}
+
+
 def read_exif(path: Path) -> dict[str, Any]:
     """Run exiftool once and return a flat dict. Returns empty dict on failure."""
     try:
@@ -62,7 +132,7 @@ def read_exif(path: Path) -> dict[str, Any]:
         # Latin-1, so Chinese keyword text comes back mangled (or, on write,
         # gets silently replaced with "?"). XMP is UTF-8 natively already.
         result = subprocess.run(
-            [EXIFTOOL_BIN, "-j", "-n", "-charset", "iptc=UTF8", *_BASIC_TAGS, *_FOCUS_TAGS, str(path)],
+            [EXIFTOOL_BIN, *_READ_ARGS, str(path)],
             capture_output=True,
             text=True,
             timeout=15,

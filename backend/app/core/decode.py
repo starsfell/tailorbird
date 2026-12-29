@@ -35,6 +35,38 @@ def load_preview(path: Path) -> Image.Image:
     raise ValueError(f"unsupported extension: {ext}")
 
 
+def load_scan_preview(path: Path) -> tuple[Image.Image, tuple[int, int]]:
+    """Half-size preview for the scan pass, plus the full preview's (w, h).
+
+    JPEG previews are decoded at 1/2 scale inside the decoder, >2x faster than
+    a full 50 MP decode. Everything the scan computes (thumb, sharpness at
+    1024 px, phash) downsizes anyway; measured sharpness shift is ~-0.4%.
+    Other formats fall back to the full decode."""
+    ext = path.suffix.lower()
+    src = None
+    if ext in RAW_EXTS:
+        import rawpy
+
+        with rawpy.imread(str(path)) as raw:
+            try:
+                thumb = raw.extract_thumb()
+                if thumb.format == rawpy.ThumbFormat.JPEG:
+                    src = io.BytesIO(thumb.data)
+            except rawpy.LibRawNoThumbnailError:
+                pass
+    elif ext in JPEG_EXTS:
+        src = path
+    if src is None:
+        img = load_preview(path)
+        return img, img.size
+    with Image.open(src) as im:
+        full = im.size
+        # Small JPEGs stay full size so the 1024 px analysis never upscales.
+        if max(full) >= 4096:
+            im.draft("RGB", (full[0] // 2, full[1] // 2))
+        return im.convert("RGB"), full
+
+
 def _load_raw_preview(path: Path) -> Image.Image:
     """Extract Sony ARW embedded JPEG preview. Falls back to demosaic if needed."""
     import rawpy

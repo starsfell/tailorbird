@@ -1827,4 +1827,14 @@ def get_stack_file(name: str, kind: str = "full"):
 from app.config import FRONTEND_DIST as _FRONTEND_DIST
 if _FRONTEND_DIST.is_dir():
     from fastapi.staticfiles import StaticFiles
-    app.mount("/", StaticFiles(directory=str(_FRONTEND_DIST), html=True), name="frontend")
+
+    class _Frontend(StaticFiles):
+        """HTML must be revalidated on every open; otherwise browsers keep
+        showing the previous version for days after an app update."""
+        def file_response(self, *args, **kwargs):
+            res = super().file_response(*args, **kwargs)
+            if not str(args[0]).endswith((".js", ".css")):
+                res.headers["Cache-Control"] = "no-cache"
+            return res
+
+    app.mount("/", _Frontend(directory=str(_FRONTEND_DIST), html=True), name="frontend")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -17,8 +18,8 @@ from app.config import (
     THUMB_SIZE,
     THUMBS_DIR,
 )
-from app.core.decode import load_preview, make_thumbnail, preview_orientation, to_grayscale_array
-from app.core.exif import parse_focus_point, parse_shot_at, read_exif
+from app.core.decode import load_scan_preview, make_thumbnail, preview_orientation, to_grayscale_array
+from app.core.exif import ExifPool, parse_focus_point, parse_shot_at, read_exif
 from app.core.hashing import compute_phash, hamming
 from app.core.rating import RatingInput, compute_rating
 from app.core.sharpness import sharpness_score
@@ -139,7 +140,7 @@ def _parse_keywords(exif: dict) -> list[str]:
     return out
 
 
-def _analyze_one(path: Path) -> dict:
+def _analyze_one(path: Path, exif_reader: Callable[[Path], dict] = read_exif) -> dict:
     """Heavy per-file work: decode preview, EXIF (incl. AF point), thumb, sharpness, phash."""
     base = {
         "path": str(path),
@@ -161,14 +162,12 @@ def _analyze_one(path: Path) -> dict:
         "keywords": [],
     }
     try:
-        img = load_preview(path)
-        exif = read_exif(path)
+        img, (w, h) = load_scan_preview(path)
+        exif = exif_reader(path)
         shot_at = parse_shot_at(exif)
         focus = parse_focus_point(exif)
         basic = _parse_basic_exif(exif)
         base["keywords"] = _parse_keywords(exif)
-        w, h = img.size
-
         thumb = make_thumbnail(img, THUMB_SIZE)
         thumb_path = THUMBS_DIR / f"{path.stem}_{abs(hash(str(path))) & 0xFFFFFFFF:08x}.webp"
         thumb.save(thumb_path, "WEBP", quality=82)
@@ -502,7 +501,7 @@ def _apply_auto_tags(folder_id: int) -> None:
 def scan_folder(
     folder: str | Path | None = None,
     progress: ScanProgress | None = None,
-    max_workers: int = 4,
+    max_workers: int | None = None,
     on_update: Callable[[ScanProgress], None] | None = None,
     files: list[str | Path] | None = None,
 ) -> ScanProgress:
@@ -525,7 +524,6 @@ def scan_folder(
         if folder:
             folder = Path(folder).expanduser().resolve()
         else:
-            import os
             common = Path(os.path.commonpath([str(p) for p in selected]))
             folder = common if common.is_dir() else common.parent
         discovered = selected
@@ -573,8 +571,10 @@ def scan_folder(
         on_update(progress)
 
     cancelled = False
-    with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        futures = {ex.submit(_analyze_one, f): f for f in todo}
+    # Leave two cores free so the UI stays responsive during a scan.
+    workers = max_workers or max(4, min(8, (os.cpu_count() or 4) - 2))
+    with ExifPool() as exif_pool, ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = {ex.submit(_analyze_one, f, exif_pool.read): f for f in todo}
         for fut in as_completed(futures):
             if progress.cancelled:
                 # Stop dispatching; cancel any not-yet-started analyses. Running
