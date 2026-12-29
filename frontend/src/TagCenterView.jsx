@@ -189,7 +189,7 @@ export function TagCenterView({
       setLoading(true)
       try {
         const r = await api.listShots({
-          tag_ids: [...tagFilter].join(','), tag_mode: filterMode, limit: 5000,
+          tag_ids: [...tagFilter].join(','), tag_mode: filterMode,
         })
         if (!cancelled) setShots(r.items || [])
       } finally { if (!cancelled) setLoading(false) }

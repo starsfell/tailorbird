@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { memo } from 'react'
 import { api } from './api.js'
 import { gradeOf } from './grades.js'
 
@@ -10,7 +10,8 @@ function Stars({ n }) {
   return <span className="stars">{'★'.repeat(n)}{'☆'.repeat(3 - n)}</span>
 }
 
-export function Tile({ shot, selected, onToggle, onOpen, showTags = false, highlighted = false, className, largeSrc, imgStyle, onThumbLoad, children }) {
+// memo:上万张的网格里点选一张时,只重画变化的格子
+export const Tile = memo(function Tile({ shot, selected, onToggle, onOpen, showTags = false, highlighted = false, className, largeSrc, imgStyle, onThumbLoad, children }) {
   const cls = ['tile']
   if (className) cls.push(className)
   if (selected) cls.push('selected')
@@ -82,4 +83,4 @@ export function Tile({ shot, selected, onToggle, onOpen, showTags = false, highl
       {children}
     </div>
   )
-}
+})

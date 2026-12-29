@@ -83,7 +83,7 @@ export function TriageView({
   const refetch = async () => {
     setLoading(true)
     try {
-      const params = { limit: 5000 }
+      const params = {}
       if (scope && scope !== 'all') params.folder = scope
       if (untaggedOnly) params.untagged = true
       const r = await api.listShots(params)

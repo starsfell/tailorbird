@@ -30,6 +30,22 @@ const PHASE_LABEL = {
   error: '出错',
 }
 
+// 等后台扫描/AI 结束,返回最终 phase。电脑睡眠/唤醒时偶尔一次请求失败不代表扫描停了,
+// 连续失败约 30 秒才放弃;'idle' 说明后端重启过,之前的任务已经不在了。
+async function waitForScan() {
+  let failures = 0
+  while (true) {
+    await new Promise(r => setTimeout(r, 1500))
+    try {
+      const { phase } = await api.scanStatus()
+      failures = 0
+      if (['done', 'error', 'cancelled', 'idle'].includes(phase)) return phase
+    } catch (e) {
+      if (++failures >= 20) return 'error'
+    }
+  }
+}
+
 export default function App() {
   const [view, setView] = useState('home')   // 'home' 引导首页 | 'workspace' 挑片工作区
   // 记录后台正在扫描哪个目录(而不是"是否有扫描在跑"),这样切到别的已扫描目录时
@@ -150,7 +166,7 @@ export default function App() {
       setShots([]); setShotsBeforeTagFilter([]); setTotal(0); return
     }
     try {
-      const r = await api.listShots({ folder, min_sharpness: filter.min_sharpness, only_cluster_best: filter.only_cluster_best, sort_by: sortBy, sort_order: sortOrder, limit: 5000, include_deleted: false })
+      const r = await api.listShots({ folder, min_sharpness: filter.min_sharpness, only_cluster_best: filter.only_cluster_best, sort_by: sortBy, sort_order: sortOrder, include_deleted: false })
       // 切目录/筛选后,晚到的旧请求不能覆盖当前网格。
       if (request !== shotsRequestRef.current || folderRef.current !== folder) return
       let items = r.items
@@ -302,14 +318,7 @@ export default function App() {
     setBusy(true)
     try { await api.startScan(target, runAi) }
     catch (e) { scanningFolderRef.current = null; alert('扫描启动失败: ' + e.message); setBusy(false); return }
-    const wait = () => new Promise(r => setTimeout(r, 1500))
-    while (true) {
-      await wait()
-      try {
-        const s = await api.scanStatus()
-        if (s.phase === 'done' || s.phase === 'error' || s.phase === 'cancelled') break
-      } catch (e) { break }
-    }
+    await waitForScan()
     scanningFolderRef.current = null
     setBusy(false)
     // 扫描完成时用户可能已经切到别的目录看;只有还在看这个目录才需要刷新它。
@@ -325,15 +334,7 @@ export default function App() {
     setBusy(true)
     try { await api.startScanFiles(files, runAi) }
     catch (e) { scanningFolderRef.current = null; alert('扫描启动失败: ' + e.message); setBusy(false); return }
-    let phase = 'error'
-    while (true) {
-      await new Promise(r => setTimeout(r, 1500))
-      try {
-        const s = await api.scanStatus()
-        phase = s.phase
-        if (s.phase === 'done' || s.phase === 'error' || s.phase === 'cancelled') break
-      } catch (e) { break }
-    }
+    const phase = await waitForScan()
     scanningFolderRef.current = null
     const stillHere = folderRef.current === target
     if (phase === 'done') {
@@ -427,11 +428,7 @@ export default function App() {
     setBusy(true)
     try { await api.recompute(folder, true, preset) }
     catch (e) { alert('AI 启动失败: ' + e.message); setBusy(false); return }
-    while (true) {
-      await new Promise(r => setTimeout(r, 1500))
-      const s = await api.scanStatus()
-      if (s.phase === 'done' || s.phase === 'error') break
-    }
+    await waitForScan()
     setBusy(false); await refreshShots()
   }
 
@@ -1058,7 +1055,7 @@ export default function App() {
           ) : shots.length === 0 ? (
             <div className="empty">
               {busy
-                ? `正在扫描…${statusText ? '  ' + statusText : ''}`
+                ? `正在扫描…${statusText ? '  ' + statusText : ''}  ·  熄屏没关系,但请不要合上电脑盖子`
                 : folder ? '没有照片。点击扫描开始。' : '请输入照片目录路径并扫描。'}
             </div>
           ) : tab === 'grid' ? (
@@ -1188,7 +1185,7 @@ export default function App() {
           await refreshShots()
           setTagsTick(t => t + 1)
           try {
-            const r = await api.listShots({ folder, limit: 5000, include_deleted: false })
+            const r = await api.listShots({ folder, include_deleted: false })
             const byId = new Map((r.items || []).map(s => [s.primary_id, s]))
             setCompare(prev => prev?.map(c => byId.get(c.primary_id) || c) || prev)
           } catch {}

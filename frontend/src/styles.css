@@ -715,6 +715,7 @@ button:focus-visible, .home-task:focus-visible { outline: 2px solid var(--accent
   cursor: pointer;
   transition: transform 0.06s;
   aspect-ratio: 4 / 3;
+  content-visibility: auto;  /* 屏幕外的格子不排版不绘制;尺寸由 aspect-ratio 定,滚动不跳 */
 }
 .tile:hover { transform: translateY(-1px); }
 .tile.selected { border-color: var(--accent); }

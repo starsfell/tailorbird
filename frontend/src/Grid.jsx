@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Tile } from './Tile.jsx'
 
 const SORT_MODES = [
@@ -49,7 +49,7 @@ export function Grid({ shots, selected, setSelected, onOpen, focusIds }) {
     const sorted = Array.from(buckets.entries())
       .map(([cid, arr]) => {
         sortShots(arr, sortMode)
-        return { cid, shots: arr, earliest: Math.min(...arr.map(s => s.shot_at || Infinity)) }
+        return { cid, shots: arr, earliest: arr.reduce((m, s) => Math.min(m, s.shot_at || Infinity), Infinity) }
       })
       .sort((a, b) => a.earliest - b.earliest)
     if (orphans.length) sorted.push({ cid: null, shots: sortShots(orphans, sortMode), earliest: Infinity })
@@ -129,6 +129,12 @@ export function Grid({ shots, selected, setSelected, onOpen, focusIds }) {
     anchorIdRef.current = id
   }
 
+  // 传给 Tile 的回调引用保持不变(内部总是调用最新的),这样 Tile 的 memo 才生效
+  const latestRef = useRef({})
+  latestRef.current = { click: handleTileClick, open: onOpen }
+  const stableToggle = useCallback((id, e) => latestRef.current.click(id, e), [])
+  const stableOpen = useCallback((shot) => latestRef.current.open?.(shot), [])
+
   const selectGroupNonBest = (group) => {
     setSelected(prev => {
       const next = new Set(prev)
@@ -194,8 +200,8 @@ export function Grid({ shots, selected, setSelected, onOpen, focusIds }) {
                 key={s.primary_id}
                 shot={s}
                 selected={selected.has(s.primary_id)}
-                onToggle={handleTileClick}
-                onOpen={onOpen}
+                onToggle={stableToggle}
+                onOpen={stableOpen}
                 highlighted={highlightId === s.primary_id}
               />
             ))}

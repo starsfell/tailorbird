@@ -331,7 +331,7 @@ def list_shots(
     # eye_sharpness|aesthetic_score|bird_confidence; sort_order asc|desc.
     sort_by: str = "shot_at",
     sort_order: str = "asc",
-    limit: int = 5000,
+    limit: int = -1,                  # -1 = no limit (SQLite semantics)
     offset: int = 0,
 ) -> dict:
     """Return one entry per shot (grouped by shot_key = path minus extension).
@@ -456,13 +456,16 @@ def list_shots(
         for r in rows:
             all_member_ids.extend(int(x) for x in r["member_ids"].split(","))
         tags_by_photo: dict[int, list[dict]] = {}
-        if all_member_ids:
-            placeholders = ",".join(["?"] * len(all_member_ids))
+        # Chunked: SQLite caps bound variables per statement (32766 by default),
+        # which a big ARW+HIF folder can exceed.
+        for i in range(0, len(all_member_ids), 10000):
+            chunk = all_member_ids[i:i + 10000]
+            placeholders = ",".join(["?"] * len(chunk))
             tag_rows = conn.execute(
                 f"""SELECT pt.photo_id, t.id, t.name, t.color
                     FROM photo_tags pt JOIN tags t ON t.id = pt.tag_id
                     WHERE pt.photo_id IN ({placeholders})""",
-                all_member_ids,
+                chunk,
             ).fetchall()
             for tr in tag_rows:
                 tags_by_photo.setdefault(tr["photo_id"], []).append(
