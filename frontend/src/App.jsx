@@ -799,7 +799,7 @@ export default function App() {
           <button className="danger" onClick={onCancelScan} title="停止当前扫描(已分析的照片会保留)">停止</button>
         )}
         <button onClick={onScoreClarity} disabled={busy || folderActionBusy || !folder}
-          title="给整个目录算总分/眼睛/身体清晰度(约每秒 7 张,算过的会跳过)。对比时会自动算那几张,不用先点这里">算清晰度</button>
+          title="给整个目录算总分/眼睛/身体清晰度(约每秒 4 张,算过的会跳过)。对比时会自动算那几张,不用先点这里">算清晰度</button>
         <button onClick={onRerunAi} disabled={busy || folderActionBusy || !folder} title="只重跑 AI,不重新扫描">重跑 AI</button>
         {scanActive
           ? <ScanProgress status={scanStatus} label={phaseLabel} />

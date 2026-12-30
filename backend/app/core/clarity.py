@@ -5,8 +5,9 @@ raise it and fine detail is gone. Here we find the bird and its eye, then
 measure gradients at half resolution:
 
   eye_score   the eye and the feathers right around it
-  body_score  the sharpest fifth of the rest of the bird (outline from the
-              segmentation mask, so branches and leaves don't count)
+  body_score  fine feather detail over the rest of the bird, noise removed and
+              independent of light (outline from the segmentation mask, so
+              branches and leaves don't count)
   clarity     weighted total, eye first (about 80/20)
 
 Scores are raw numbers: only comparable between similar shots of one bird.
@@ -22,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -31,9 +33,10 @@ from app.core.decode import load_scan_preview
 from app.db.schema import tx
 
 _DETECT_SIDE = 1616       # the bird and its eye are located on this size
-_MIN_EYE_VISIBILITY = 0.3
+_MIN_EYE_VISIBILITY = 0.8  # real eyes read above 0.95; a tucked-in head still gets 0.4-0.75
 _EYE_RADIUS = 0.07        # of the bird's longer side
 _EYE_WEIGHT = 0.75
+_BODY_SCALE = 224         # keeps body scores in the range the weights expect
 _BODY_WEIGHT = 0.5        # body scores run at about half the eye scale
 
 _model_lock = threading.Lock()   # the models are not thread-safe
@@ -60,15 +63,18 @@ def _detect(img: Image.Image, af: tuple[float, float] | None) -> dict | None:
 
     model = ai_yolo._load()
     arr = np.asarray(img)
-    # 640 px finds nearly every bird 3x faster; retry harder when it doesn't.
-    for size, conf in ((640, 0.4), (1280, 0.08)):
+    # 640 px is faster but often cuts the bird short, so shots of a burst would be
+    # measured on different parts. Retry harder when nothing is found.
+    for size, conf in ((960, 0.4), (1280, 0.08)):
         res = model.predict(arr, conf=conf, classes=[ai_yolo._BIRD_CLASS_ID], imgsz=size, verbose=False)[0]
         if res.boxes is None or len(res.boxes) == 0 or res.masks is None:
             continue
+        # Unsure pass: a big vague box (rock, foliage) must not beat a likelier bird.
+        floor = 0.8 * float(res.boxes.conf.max()) if conf < 0.4 else 0.0
         best, best_rank = None, -1.0
         for box, c, poly in zip(res.boxes.xyxy.cpu().numpy(), res.boxes.conf.cpu().numpy(), res.masks.xy):
             x1, y1, x2, y2 = (float(v) for v in box)
-            if len(poly) < 3 or x2 - x1 < 8 or y2 - y1 < 8:
+            if float(c) < floor or len(poly) < 3 or x2 - x1 < 8 or y2 - y1 < 8:
                 continue
             rank = float(c) * ((x2 - x1) * (y2 - y1)) ** 0.5
             if af and x1 <= af[0] <= x2 and y1 <= af[1] <= y2:
@@ -121,23 +127,52 @@ def _eye_score(full: np.ndarray, x: float, y: float, r: float) -> float | None:
     return float(np.sqrt(g[-max(1, g.size // 10):].mean()))
 
 
+def _fine(a: np.ndarray) -> np.ndarray:
+    """Finest feather detail: energy between ~1 and ~2 px."""
+    return (cv2.GaussianBlur(a, (0, 0), 0.7) - cv2.GaussianBlur(a, (0, 0), 1.4)) ** 2
+
+
+def _noise_floor(full: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Sensor noise per brightness level, read off the smoothest parts of the frame."""
+    a, t = full.astype(np.float32), 24
+    grid = np.s_[t // 2::t, t // 2::t]
+    e, mu = cv2.blur(_fine(a), (t, t))[grid].ravel(), cv2.blur(a, (t, t))[grid].ravel()
+    level = np.arange(8, 256, 16)
+    noise = np.array([np.percentile(q, 10) if (q := e[(mu >= v - 8) & (mu < v + 8)]).size >= 30 else np.nan
+                      for v in level])
+    ok = ~np.isnan(noise)
+    return level[ok], noise[ok]
+
+
 def _body_score(full, mask, k, box, eye, size) -> float | None:
-    """Tiles fully inside the bird's outline and away from the eye."""
+    """Fine feather detail over the whole body, away from the eye. Geometric mean of
+    detail relative to local contrast (ignores light and bold wing stripes) and detail
+    relative to brightness in the best 40% (a soft body cannot hide behind a sharp head)."""
+    pad = int(size * k * 0.05)
+    x0, y0 = max(0, int(box[0] * k) - pad), max(0, int(box[1] * k) - pad)
+    a = full[y0:int(box[3] * k) + pad, x0:int(box[2] * k) + pad].astype(np.float32)
+    h, w = a.shape
     t = max(24, int(size * k * 0.03))
-    m = np.asarray(mask)
-    x1, y1, x2, y2 = (int(v * k) for v in box)
-    out = []
-    for y in range(max(0, y1), min(full.shape[0], y2) - t, t):
-        for x in range(max(0, x1), min(full.shape[1], x2) - t, t):
-            if eye and np.hypot((x + t / 2) / k - eye[0], (y + t / 2) / k - eye[1]) < size * 0.12:
-                continue
-            c = m[int(y / k):max(int(y / k) + 1, int((y + t) / k)), int(x / k):max(int(x / k) + 1, int((x + t) / k))]
-            if c.size and c.mean() > 0.98:
-                out.append(float(np.sqrt(_grad2(full[y:y + t, x:x + t].astype(np.float32)).mean())))
-    if not out:
+    m = cv2.resize(np.asarray(mask), (full.shape[1], full.shape[0]), interpolation=cv2.INTER_NEAREST)
+    m = m[y0:y0 + h, x0:x0 + w].copy()
+    edge = 2 * max(2, int(size * k * 0.012)) + 1
+    m = cv2.erode(m, np.ones((edge, edge), np.uint8))
+    if eye:
+        cv2.circle(m, (int(eye[0] * k) - x0, int(eye[1] * k) - y0), int(size * k * 0.12), 0, -1)
+    grid = np.s_[t // 2::t // 2, t // 2::t // 2]
+    inside = cv2.erode(m, np.ones((t // 2, t // 2), np.uint8))[grid] > 0
+    if inside.sum() < 12:
         return None
-    out.sort()
-    return float(np.mean(out[-max(1, len(out) // 5):]))
+    fine, coarse, mu = (cv2.blur(v, (t, t))[grid][inside] for v in (
+        _fine(a), (cv2.GaussianBlur(a, (0, 0), 2) - cv2.GaussianBlur(a, (0, 0), 6)) ** 2, a))
+    level, noise = _noise_floor(full)
+    n = np.interp(mu, level, noise) * 1.3 if level.size else 0.0
+    fine = np.maximum(fine - n, 0)
+    weight = np.sqrt(np.maximum(coarse - n * 0.5, 0))
+    by_contrast = (weight * np.sqrt(fine / (coarse + 4))).sum() / (weight.sum() + 1e-6)
+    by_light = np.sort(np.sqrt(fine) / (mu + 10))
+    by_light = by_light[-max(1, int(by_light.size * 0.4)):].mean()
+    return float(_BODY_SCALE * np.sqrt(by_contrast * by_light))
 
 
 def score_image(path: Path, orientation=None, focus: dict | None = None) -> dict:

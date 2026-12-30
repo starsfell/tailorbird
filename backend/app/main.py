@@ -44,6 +44,7 @@ app.add_middleware(
 def _startup() -> None:
     init_db()
     _recluster_after_shot_key_migration()
+    _drop_old_clarity_scores()
     threading.Thread(target=_backfill_orientation, daemon=True).start()
 
 
@@ -94,6 +95,17 @@ def _recluster_after_shot_key_migration() -> None:
         _cluster_photos(fid)
     with tx() as conn:
         conn.execute("PRAGMA user_version = 1")
+
+
+def _drop_old_clarity_scores() -> None:
+    """One-time: the body score changed method, so scores from before cannot be
+    compared with new ones. Clearing them makes the app compute them again."""
+    with tx() as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 2:
+            return
+        conn.execute("UPDATE photos SET eye_score=NULL, body_score=NULL, clarity=NULL, "
+                     "clarity_source=NULL, clarity_at=NULL, zoom_xy=NULL WHERE clarity_at IS NOT NULL")
+        conn.execute("PRAGMA user_version = 2")
 
 
 _scan_state: dict = {"progress": ScanProgress(), "thread": None, "folder": None}
