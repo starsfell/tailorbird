@@ -80,6 +80,7 @@ export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchD
   }, [scoreIds])
   const scored = shots.filter(s => !s.isStackResult).map(s => ({ ...s, ...scores[s.primary_id] }))
   const rel = relativeScores(scored)
+  const topTotal = Math.max(...scored.map(s => rel[s.primary_id]?.clarity ?? 0))
   const scoredById = Object.fromEntries(scored.map(s => [s.primary_id, s]))
 
   const invertPick = () => setPickedIds(prev => new Set(
@@ -329,7 +330,7 @@ export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchD
                     {CLARITY_KEYS.map(({ key, label }) => {
                       const v = rel[s.primary_id]?.[key]
                       return (
-                        <span key={key} className={v === 100 && scored.length > 1 ? 'top' : ''}>
+                        <span key={key} className={v != null && v === (key === 'clarity' ? topTotal : 100) && scored.length > 1 ? 'top' : ''}>
                           {key === 'body_score' ? bodyLabel(scoredById[s.primary_id]) : label}
                           <b>{v ?? (scoreState === 'loading' ? '…' : '—')}</b>
                         </span>

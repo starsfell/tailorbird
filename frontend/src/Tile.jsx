@@ -59,8 +59,8 @@ export const Tile = memo(function Tile({ shot, selected, onToggle, onOpen, showT
         <span className="stem" title={shot.stem}>{shot.stem}</span>
         <span className="meta-right">
           {shot.clarity_rel != null ? (
-            <span className={'badge clarity' + (shot.clarity_rel === 100 ? ' top' : '')}
-              title={`清晰度(组内最清楚 = 100):总分 ${shot.clarity_rel} · 眼睛 ${shot.eye_score_rel ?? '—'} · ${bodyLabel(shot) === '焦' ? '对焦点' : '身体'} ${shot.body_score_rel ?? '—'}`}>
+            <span className={'badge clarity' + (shot.clarity_top ? ' top' : '')}
+              title={`清晰度(眼、身以组内最清楚的为 100;总分 = 眼 75% + 身 25%):总分 ${shot.clarity_rel} · 眼睛 ${shot.eye_score_rel ?? '—'} · ${bodyLabel(shot) === '焦' ? '对焦点' : '身体'} ${shot.body_score_rel ?? '—'}`}>
               总{shot.clarity_rel}
             </span>
           ) : (

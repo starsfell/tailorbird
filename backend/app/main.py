@@ -22,7 +22,7 @@ def _normalize(folder: str | None) -> str | None:
     return str(Path(folder).expanduser().resolve())
 
 from app.config import API_PORT, SKILL_PRESETS, DEFAULT_SKILL, HEIF_EXTS, JPEG_EXTS, RAW_EXTS
-from app.core.clarity import cluster_maxima, score_shots
+from app.core.clarity import cluster_maxima, relative_scores, score_shots
 from app.core.deleter import delete_photos, list_recent_batches, latest_undoable_batch, restore_batch
 from app.core.exif_writer import write_xmp, clear_xmp
 from app.core.file_mover import move_photos
@@ -246,12 +246,14 @@ def _json_or_none(v):
 
 
 def _clarity_fields(d: dict, best_of: dict[int, dict]) -> dict:
-    """Raw scores plus *_rel: percent of the best shot in the same burst."""
+    """Raw scores plus *_rel (relative to the same burst); clarity_top marks its highest total."""
     best = best_of.get(d.get("cluster_id")) or {}
+    rel = relative_scores(d, best)
     out = {"clarity_source": d.get("clarity_source"), "clarity_done": d.get("clarity_at") is not None}
     for c in ("clarity", "eye_score", "body_score"):
         out[c] = d.get(c)
-        out[c + "_rel"] = round(100 * d[c] / best[c]) if d.get(c) is not None and best.get(c) else None
+        out[c + "_rel"] = rel[c]
+    out["clarity_top"] = rel["clarity"] is not None and rel["clarity"] == best.get("top_rel")
     return out
 
 

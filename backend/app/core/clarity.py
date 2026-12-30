@@ -257,13 +257,39 @@ def unscored_shots(folder_id: int) -> list[str]:
         ).fetchall()]
 
 
+def relative_scores(d: dict, best: dict) -> dict:
+    """Percent of the best eye / body in the group. The total is the weighted mean of
+    those two, rounded down, so it is 100 only when both are. Mirrors clarity.js."""
+    eye, body = (round(100 * d[c] / best[c]) if d.get(c) is not None and best.get(c) else None
+                 for c in ("eye_score", "body_score"))
+    total = None
+    if eye is not None or body is not None:
+        if not best.get("eye_score"):       # no eye visible in the whole group
+            total = body
+        elif not best.get("body_score"):
+            total = eye
+        else:
+            total = (3 * (eye or 0) + (body or 0)) // 4
+    return {"clarity": total, "eye_score": eye, "body_score": body}
+
+
 def cluster_maxima(folder_id: int) -> dict[int, dict]:
-    """Best raw scores per burst, for groups with at least two scored shots."""
+    """Best raw scores per burst, for groups with at least two scored shots;
+    top_rel is the highest relative total in the burst."""
     with tx() as conn:
-        return {r["cluster_id"]: dict(r) for r in conn.execute(
+        out = {r["cluster_id"]: dict(r) for r in conn.execute(
             "SELECT cluster_id, MAX(eye_score) AS eye_score, MAX(body_score) AS body_score, "
             "MAX(clarity) AS clarity FROM photos "
             "WHERE folder_id=? AND deleted_at IS NULL AND cluster_id IS NOT NULL AND clarity IS NOT NULL "
             "GROUP BY cluster_id HAVING COUNT(DISTINCT shot_key) > 1",
             (folder_id,),
         ).fetchall()}
+        for r in conn.execute(
+            "SELECT cluster_id, eye_score, body_score FROM photos "
+            "WHERE folder_id=? AND deleted_at IS NULL AND cluster_id IS NOT NULL AND clarity IS NOT NULL",
+            (folder_id,),
+        ):
+            best = out.get(r["cluster_id"])
+            if best:
+                best["top_rel"] = max(best.get("top_rel", 0), relative_scores(dict(r), best)["clarity"] or 0)
+        return out
