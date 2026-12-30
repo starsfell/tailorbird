@@ -5,3 +5,5 @@
 - [Project Chinese name: 捡鸟儿](user_pref_project_chinese_name.md) — call tailorbird/birdye "捡鸟儿" in Chinese chat; don't rename code/files.
 - [Reply in Chinese](feedback_reply_in_chinese.md) — all user-facing replies in Chinese, including summaries after long tool runs.
 - [扫描目录与批量管理](project_folder_workflow.md) — 扫描完成刷新当前目录、丢弃晚到旧请求;首页和侧栏支持目录多选及批量完成/删除记录。部署状态见正文。
+- [部署时减少重复确认](feedback_deployment_approvals.md) — 小/大部署指令授权对应全流程,复用已保存的命令许可;系统审批不能代用户通过。
+- [清晰度三项分](project_clarity_scores.md) — 总=眼75%+身25%,绿框按新总分;2026-12-30 起用户试用中,等反馈编号再调。
