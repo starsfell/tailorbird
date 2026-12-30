@@ -26,6 +26,12 @@ function fmtTime(ts) {
   return d.toLocaleString('zh-CN', { hour12: false })
 }
 
+// 组内相对分 + 原始分;不在连拍组里就只有原始分
+function fmtScore(raw, rel) {
+  if (raw == null) return '—'
+  return rel == null ? raw.toFixed(1) : `${rel} (${raw.toFixed(1)})`
+}
+
 function Row({ label, value, mono }) {
   return (
     <div className="exif-row">
@@ -96,8 +102,11 @@ export function ExifPanel({ expanded, setExpanded, focusedShot, selectedShots })
               <Row label="文件" value={single.stem} mono />
             </div>
             <div className="exif-section">
-              <Row label="主体锐度" value={detail?.subject_sharpness != null ? detail.subject_sharpness.toFixed(2) : '—'} mono />
-              <Row label="鸟眼锐度" value={detail?.eye_sharpness != null ? detail.eye_sharpness.toFixed(2) : '—'} mono />
+              <Row label="清晰度总分" value={fmtScore(detail?.clarity, detail?.clarity_rel)} mono />
+              <Row label="眼睛" value={fmtScore(detail?.eye_score, detail?.eye_score_rel)} mono />
+              <Row label="身体" value={fmtScore(detail?.body_score, detail?.body_score_rel)} mono />
+              <Row label="全图锐度" value={detail?.subject_sharpness != null ? detail.subject_sharpness.toFixed(2) : '—'} mono />
+              <Row label="AI 鸟眼" value={detail?.eye_sharpness != null ? detail.eye_sharpness.toFixed(2) : '—'} mono />
               <Row label="美学" value={detail?.aesthetic_score != null ? detail.aesthetic_score.toFixed(2) : '—'} mono />
               <Row label="鸟检置信" value={detail?.bird_confidence != null ? `${(detail.bird_confidence * 100).toFixed(0)}%` : '—'} mono />
             </div>

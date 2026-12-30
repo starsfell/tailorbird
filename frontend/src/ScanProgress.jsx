@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 
-const ACTIVE = ['scanning', 'analyzing', 'clustering', 'ai_analyzing']
+const ACTIVE = ['scanning', 'analyzing', 'clustering', 'scoring', 'ai_analyzing']
 
 function fmtLeft(sec) {
   if (sec < 60) return '不到 1 分钟'
@@ -14,7 +14,7 @@ export function ScanProgress({ status, label }) {
   const samples = useRef([])
   const [left, setLeft] = useState(null)
   const active = ACTIVE.includes(status?.phase)
-  const counted = active && status.total > 0 && (status.phase === 'analyzing' || status.phase === 'ai_analyzing')
+  const counted = active && status.total > 0 && ['analyzing', 'scoring', 'ai_analyzing'].includes(status.phase)
 
   useEffect(() => { samples.current = []; setLeft(null) }, [status?.phase, status?.folder])
   useEffect(() => {

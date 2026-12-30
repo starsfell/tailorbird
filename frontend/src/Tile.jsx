@@ -1,6 +1,7 @@
 import React, { memo } from 'react'
 import { api } from './api.js'
 import { gradeOf } from './grades.js'
+import { bodyLabel } from './clarity.js'
 
 const REFINE_TAG = '精修'
 const KEEP_TAG = '保留'
@@ -57,9 +58,14 @@ export const Tile = memo(function Tile({ shot, selected, onToggle, onOpen, showT
         <span className="badge">{shot.formats.join('+')}</span>
         <span className="stem" title={shot.stem}>{shot.stem}</span>
         <span className="meta-right">
-          <span className="badge sharp" title="眼部锐度 / 主体锐度">
-            {eyeLabel || sharpLabel}
-          </span>
+          {shot.clarity_rel != null ? (
+            <span className={'badge clarity' + (shot.clarity_rel === 100 ? ' top' : '')}
+              title={`清晰度(组内最清楚 = 100):总分 ${shot.clarity_rel} · 眼睛 ${shot.eye_score_rel ?? '—'} · ${bodyLabel(shot) === '焦' ? '对焦点' : '身体'} ${shot.body_score_rel ?? '—'}`}>
+              总{shot.clarity_rel}
+            </span>
+          ) : (
+            <span className="badge sharp" title="眼部锐度 / 全图锐度(旧)">{eyeLabel || sharpLabel}</span>
+          )}
           {aesLabel && <span className="badge aes" title="TOPIQ 美学">{aesLabel}</span>}
         </span>
       </div>

@@ -125,6 +125,12 @@ def init_db() -> None:
             ("focal_length", "REAL"),         # in mm
             ("lens_model", "TEXT"),
             ("camera_model", "TEXT"),
+            ("eye_score", "REAL"),        # core/clarity.py: raw, comparable within a burst
+            ("body_score", "REAL"),
+            ("clarity", "REAL"),          # weighted total of the two
+            ("clarity_source", "TEXT"),   # bird | af (no bird found) | error
+            ("clarity_at", "REAL"),
+            ("zoom_xy", "TEXT"),          # json [x,y] 0-1, sensor frame: eye, else bird centre / AF point
             ("orientation", "INTEGER"),    # EXIF Orientation still to apply to the decoded preview
         ]
         for col, typ in migrations:

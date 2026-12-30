@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
+import { CLARITY_KEYS, CLARITY_TIP, bodyLabel, relativeScores } from './clarity.js'
 import { api } from './api.js'
 import { PanZoom } from './PanZoom.jsx'
 import { TagQuickBar } from './TagQuickBar.jsx'
@@ -14,6 +15,7 @@ const KEEP_TAG = '保留'     // 与 App.jsx 一致:批量"保留"标签名
 // All photos use a single shared {scale, offsetX, offsetY}. Each photo's
 // transform = -scale * base * (anchor - 0.5) + offset, where `anchor` is the
 // photo's logical center-of-interest:
+//   - zoom_xy (eye or bird centre found by the clarity scoring) if scored
 //   - eye_xy (AI eye keypoint) if detected
 //   - bird_bbox center if a bird was detected but no eye
 //   - image center (0.5, 0.5) otherwise
@@ -22,7 +24,7 @@ const KEEP_TAG = '保留'     // 与 App.jsx 一致:批量"保留"标签名
 //
 // S (or the button) disables linkage entirely; in that mode each photo is on
 // its own (still fit-to-cell initially).
-export function Compare({ shots, onClose, onDelete, onRemove, onBatchDelete, onBatchRemove, onUndo, allTags, countsByTag, onTagsApplied }) {
+export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchDelete, onBatchRemove, onUndo, allTags, countsByTag, onTagsApplied }) {
   const [linked, setLinked] = useState(true)
   const [shared, setShared] = useState({ scale: ZOOM_DEFAULT, offsetX: 0, offsetY: 0 })
   // 曝光预览:纯前端 CSS 滤镜,不写回原图;对比组统一调节,关闭对比自动还原(state 不持久化)。
@@ -57,13 +59,46 @@ export function Compare({ shots, onClose, onDelete, onRemove, onBatchDelete, onB
   })
   const pickableShots = shots.filter(s => !s.isStackResult)
   const pickAll = () => setPickedIds(new Set(pickableShots.map(s => s.primary_id)))
+  // 清晰度:打开对比时把还没算过的几张现算出来,相对分按当前对比的这几张算
+  const [scores, setScores] = useState({})
+  const [scoreState, setScoreState] = useState('idle')   // idle | loading | error
+  const scoreIds = shots.filter(s => !s.isStackResult && !s.clarity_done && !scores[s.primary_id])
+    .map(s => s.primary_id).join(',')
+  useEffect(() => {
+    if (!scoreIds) return
+    let alive = true
+    setScoreState('loading')
+    api.clarity(scoreIds.split(',').map(Number))
+      .then(r => {
+        if (!alive) return
+        setScores(prev => ({ ...prev, ...Object.fromEntries(r.items.map(i => [i.primary_id, i])) }))
+        setScoreState('idle')
+        if (r.computed) onScored?.()
+      })
+      .catch(() => { if (alive) setScoreState('error') })
+    return () => { alive = false }
+  }, [scoreIds])
+  const scored = shots.filter(s => !s.isStackResult).map(s => ({ ...s, ...scores[s.primary_id] }))
+  const rel = relativeScores(scored)
+  const scoredById = Object.fromEntries(scored.map(s => [s.primary_id, s]))
+
   const invertPick = () => setPickedIds(prev => new Set(
     pickableShots.map(s => s.primary_id).filter(id => !prev.has(id))
   ))
   const clearPick = () => setPickedIds(new Set())
   const pickedShots = shots.filter(s => pickedIds.has(s.primary_id))
 
+  // 放大对准哪里:算清晰度时找到的鸟眼(看不到眼睛则是鸟身中心)优先。
+  // 分数是打开后才陆续算好的:用户还没动过画面就自动对过去;动过了就不跳,按 0 重置时再对准。
+  const touchedRef = useRef(false)
+  const anchorsRef = useRef({})
   const anchorFor = (s) => {
+    const kept = anchorsRef.current[s.primary_id]
+    if (kept && touchedRef.current) return kept
+    return (anchorsRef.current[s.primary_id] = pickAnchor(scoredById[s.primary_id] || s))
+  }
+  const pickAnchor = (s) => {
+    if (Array.isArray(s.zoom_xy) && s.zoom_xy.length === 2) return s.zoom_xy
     if (Array.isArray(s.eye_xy) && s.eye_xy.length === 2) return s.eye_xy
     if (Array.isArray(s.bird_bbox) && s.bird_bbox.length === 4) {
       const [x, y, w, h] = s.bird_bbox
@@ -84,9 +119,10 @@ export function Compare({ shots, onClose, onDelete, onRemove, onBatchDelete, onB
       x: -shared.scale * base.w * (ax - 0.5) + shared.offsetX,
       y: -shared.scale * base.h * (ay - 0.5) + shared.offsetY,
     }
-  }, [bases, shared, linked, indepT])
+  }, [bases, shared, linked, indepT, scores, shots])
 
   const reportFromShot = useCallback((s, newT) => {
+    touchedRef.current = true
     if (!linked) {
       setIndepT(prev => ({ ...prev, [s.primary_id]: newT }))
       return
@@ -101,13 +137,14 @@ export function Compare({ shots, onClose, onDelete, onRemove, onBatchDelete, onB
       offsetX: newT.x - anchorX,
       offsetY: newT.y - anchorY,
     })
-  }, [bases, linked])
+  }, [bases, linked, scores, shots])
 
   const handleBase = useCallback((s, b) => {
     setBases(prev => ({ ...prev, [s.primary_id]: b }))
   }, [])
 
   const resetView = () => {
+    touchedRef.current = false
     setShared({ scale: ZOOM_DEFAULT, offsetX: 0, offsetY: 0 })
     setIndepT({})
     setExposure(0)
@@ -255,8 +292,6 @@ export function Compare({ shots, onClose, onDelete, onRemove, onBatchDelete, onB
       </div>
       <div className="compare-grid" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }}>
         {shots.map(s => {
-          const eye = s.eye_sharpness == null ? null : s.eye_sharpness.toFixed(2)
-          const subj = s.subject_sharpness == null ? '—' : s.subject_sharpness.toFixed(2)
           const stars = s.rating == null ? '未评分' : s.rating < 0
             ? '— 无鸟 —'
             : ('★'.repeat(s.rating) + '☆'.repeat(3 - s.rating))
@@ -289,9 +324,19 @@ export function Compare({ shots, onClose, onDelete, onRemove, onBatchDelete, onB
                   {s.pick && <span className="badge pick-flag">P</span>}
                   {s.focus_weight != null && s.focus_weight >= 1.05 && <span className="badge focus-best">精焦</span>}
                 </span>
-                <span style={{color:'var(--muted)', fontVariantNumeric:'tabular-nums'}}>
-                  {s.isStackResult ? '' : (eye ? `眼${eye}` : `主${subj}`)}
-                </span>
+                {!s.isStackResult && (
+                  <span className="cmp-scores" title={CLARITY_TIP}>
+                    {CLARITY_KEYS.map(({ key, label }) => {
+                      const v = rel[s.primary_id]?.[key]
+                      return (
+                        <span key={key} className={v === 100 && scored.length > 1 ? 'top' : ''}>
+                          {key === 'body_score' ? bodyLabel(scoredById[s.primary_id]) : label}
+                          <b>{v ?? (scoreState === 'loading' ? '…' : '—')}</b>
+                        </span>
+                      )
+                    })}
+                  </span>
+                )}
                 <span style={{display:'flex', gap:6, alignItems:'center'}}>
                   {!s.isStackResult && (
                     <>
@@ -328,6 +373,7 @@ export function Compare({ shots, onClose, onDelete, onRemove, onBatchDelete, onB
               </div>
               <PanZoom
                 src={s.imageUrl ?? api.fullUrl(s.primary_id, COMPARE_SOURCE_PX)}
+                placeholder={s.imageUrl ? undefined : api.quickUrl(s.primary_id)}
                 onBaseChange={(b) => handleBase(s, b)}
                 transform={transformForShot(s)}
                 onTransform={(nt) => reportFromShot(s, nt)}

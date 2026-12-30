@@ -27,6 +27,10 @@ export const api = {
     }
     return req('/api/shots?' + qs.toString())
   },
+  clarity: (photo_ids) =>
+    req('/api/clarity', { method: 'POST', body: JSON.stringify({ photo_ids }) }),
+  clarityFolder: (folder) =>
+    req('/api/clarity/folder', { method: 'POST', body: JSON.stringify({ folder }) }),
   photoDetail: (id) => req(`/api/photo/${id}/detail`),
   listFolders: () => req('/api/folders'),
   deleteFolder: (id) => req(`/api/folders/${id}`, { method: 'DELETE' }),
@@ -93,6 +97,8 @@ export const api = {
   // r=1:竖拍转正之后的版本号,让浏览器丢掉之前缓存的横图
   thumbUrl: (id) => `/api/thumb/${id}?r=1`,
   fullUrl: (id, maxSide = 3600) => `/api/full/${id}?max_side=${maxSide}&r=1`,
+  // 相机自带的小预览,几十毫秒就能出来,垫在高清图下面
+  quickUrl: (id) => `/api/full/${id}?max_side=1616&quick=1&r=1`,
   // ----- tags -----
   listTags: () => req('/api/tags'),
   createTag: (name, opts = {}) =>

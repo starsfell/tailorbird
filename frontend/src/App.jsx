@@ -27,6 +27,7 @@ const PHASE_LABEL = {
   scanning: '扫描目录…',
   analyzing: '抽预览/算清晰度',
   clustering: '聚类连拍',
+  scoring: '算眼睛/身体清晰度',
   ai_analyzing: 'AI 分析',
   done: '完成',
   cancelled: '已停止',
@@ -435,6 +436,14 @@ export default function App() {
     setBusy(false); await refreshShots()
   }
 
+  const onScoreClarity = async () => {
+    setBusy(true)
+    try { await api.clarityFolder(folder) }
+    catch (e) { alert('算清晰度启动失败: ' + e.message); setBusy(false); return }
+    await waitForScan()
+    setBusy(false); await refreshShotsRef.current()
+  }
+
   const onApplyPreset = async (p) => {
     setPreset(p)
     try {
@@ -671,7 +680,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [view, shots, selected, detail, compare, tagDialogIds, stackDialogOpen, tab, viewShots, allTags])
 
-  const scanActive = ['scanning', 'analyzing', 'clustering', 'ai_analyzing'].includes(scanStatus?.phase)
+  const scanActive = ['scanning', 'analyzing', 'clustering', 'scoring', 'ai_analyzing'].includes(scanStatus?.phase)
   const phaseLabel = scanStatus?.turbo && scanStatus.phase === 'analyzing'
     ? '抽预览/读参数' : PHASE_LABEL[scanStatus?.phase]
   const statusText = [
@@ -789,6 +798,8 @@ export default function App() {
         {busy && (
           <button className="danger" onClick={onCancelScan} title="停止当前扫描(已分析的照片会保留)">停止</button>
         )}
+        <button onClick={onScoreClarity} disabled={busy || folderActionBusy || !folder}
+          title="给整个目录算总分/眼睛/身体清晰度(约每秒 7 张,算过的会跳过)。对比时会自动算那几张,不用先点这里">算清晰度</button>
         <button onClick={onRerunAi} disabled={busy || folderActionBusy || !folder} title="只重跑 AI,不重新扫描">重跑 AI</button>
         {scanActive
           ? <ScanProgress status={scanStatus} label={phaseLabel} />
@@ -915,7 +926,10 @@ export default function App() {
               <option value="iso">ISO</option>
               <option value="f_number">光圈</option>
               <option value="focal_length">焦距</option>
-              <option value="subject_sharpness">主体锐度</option>
+              <option value="clarity">清晰度总分</option>
+              <option value="eye_score">眼睛清晰度</option>
+              <option value="body_score">身体清晰度</option>
+              <option value="subject_sharpness">全图锐度(旧)</option>
               <option value="eye_sharpness">鸟眼锐度</option>
               <option value="aesthetic_score">美学</option>
               <option value="bird_confidence">鸟检置信</option>
@@ -1184,6 +1198,7 @@ export default function App() {
       {compare && <Compare
         shots={compare}
         onClose={() => { setCompare(null); setSelected(new Set()) }}
+        onScored={() => refreshShotsRef.current()}
         onDelete={handleCompareDelete}
         onRemove={handleCompareRemove}
         onBatchDelete={handleCompareBatchDelete}

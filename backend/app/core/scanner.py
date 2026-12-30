@@ -36,7 +36,7 @@ class ScanProgress:
     done: int = 0
     failed: int = 0
     current_path: str = ""
-    # idle | scanning | analyzing | clustering | ai_analyzing | done | cancelled
+    # idle | scanning | analyzing | clustering | scoring | ai_analyzing | done | cancelled
     phase: str = "idle"
     run_ai: bool = True
     turbo: bool = False  # thumbnails + EXIF only: no sharpness, phash or rating
@@ -231,7 +231,14 @@ def _upsert_photo(folder_id: int, rec: dict) -> None:
                 iso=excluded.iso, f_number=excluded.f_number,
                 exposure_time=excluded.exposure_time, focal_length=excluded.focal_length,
                 lens_model=excluded.lens_model, camera_model=excluded.camera_model,
-                orientation=excluded.orientation, analyzed_at=excluded.analyzed_at, error=excluded.error
+                orientation=excluded.orientation, analyzed_at=excluded.analyzed_at, error=excluded.error,
+                -- eye/body scores stay valid unless the file itself changed
+                eye_score=CASE WHEN photos.mtime=excluded.mtime THEN photos.eye_score END,
+                body_score=CASE WHEN photos.mtime=excluded.mtime THEN photos.body_score END,
+                clarity=CASE WHEN photos.mtime=excluded.mtime THEN photos.clarity END,
+                clarity_source=CASE WHEN photos.mtime=excluded.mtime THEN photos.clarity_source END,
+                clarity_at=CASE WHEN photos.mtime=excluded.mtime THEN photos.clarity_at END,
+                zoom_xy=CASE WHEN photos.mtime=excluded.mtime THEN photos.zoom_xy END
             """,
             {**rec, "folder_id": folder_id},
         )
@@ -568,6 +575,24 @@ def analyze_files(
     return cancelled
 
 
+def score_clarity(
+    folder_id: int, progress: ScanProgress, only_shot_keys: set[str] | None = None,
+) -> bool:
+    """Eye/body scores for shots that lack them. Returns True if cancelled."""
+    from app.core.clarity import score_shots, unscored_shots
+
+    keys = unscored_shots(folder_id)
+    if only_shot_keys is not None:
+        keys = [k for k in keys if k in only_shot_keys]
+
+    def _cb(done: int, total: int) -> None:
+        progress.done, progress.total = done, total
+
+    progress.done, progress.total = 0, len(keys)
+    progress.phase = "scoring"
+    return score_shots(keys, _cb, lambda: progress.cancelled) if keys else False
+
+
 def scan_folder(
     folder: str | Path | None = None,
     progress: ScanProgress | None = None,
@@ -647,6 +672,9 @@ def scan_folder(
     if not cancelled and getattr(progress, "run_ai", True):
         try:
             from app.core.ai_pipeline import run_ai_for_folder
+            if score_clarity(folder_id, progress, only_shot_keys):
+                raise ScanCancelled()
+            progress.done = progress.total = 0
             progress.phase = "ai_analyzing"
             if on_update:
                 on_update(progress)

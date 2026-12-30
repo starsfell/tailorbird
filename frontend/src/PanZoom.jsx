@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react'
 //
 // Props:
 //   src             image URL
+//   placeholder     optional small image URL shown until src has loaded
 //   transform       optional controlled {scale, x, y}
 //   onTransform     callback when transform changes (always called)
 //   initialFocus    optional {x, y, scale} applied once on first base measurement
@@ -16,7 +17,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react'
 //   onAnnotateClick ({x, y}) normalized within the displayed image
 //   children        overlays positioned by normalized %s (move with transform)
 export function PanZoom({
-  src, transform, onTransform, children,
+  src, placeholder, transform, onTransform, children,
   initialFocus, onBaseChange,
   annotateMode = null, onAnnotateRect, onAnnotateClick,
   filter,
@@ -24,6 +25,14 @@ export function PanZoom({
   const wrapRef = useRef(null)
   const stageRef = useRef(null)
   const imgRef = useRef(null)
+  const phRef = useRef(null)
+  // 记的是「哪个地址」已就绪,换图时自动失效
+  const [readySrc, setReadySrc] = useState(null)
+  const [phDone, setPhDone] = useState(null)
+  const [failedSrc, setFailedSrc] = useState(null)
+  const ready = readySrc === src
+  // 小图先走完再请求高清:浏览器同时只有 6 个连接,否则高清会把别的小图堵在后面
+  const mainSrc = !placeholder || phDone === placeholder ? src : undefined
   const [internal, setInternal] = useState({ scale: 1, x: 0, y: 0 })
   const t = transform || internal
   const setT = useCallback((nt) => {
@@ -48,8 +57,9 @@ export function PanZoom({
 
   const recalcBase = useCallback(() => {
     const wrap = wrapRef.current
-    const img = imgRef.current
-    if (!wrap || !img || !img.naturalWidth) return
+    const main = imgRef.current
+    const img = main?.complete && main.naturalWidth ? main : phRef.current
+    if (!wrap || !img || !img.complete || !img.naturalWidth) return
     const { onBaseChange, transform, internal, initialFocus, setT } = latestRef.current
     const cw = wrap.clientWidth
     const ch = wrap.clientHeight
@@ -87,6 +97,11 @@ export function PanZoom({
     if (wrapRef.current) ro.observe(wrapRef.current)
     return () => ro.disconnect()
   }, [recalcBase, src])
+
+  const onMainLoad = (e) => {
+    const done = () => { recalcBase(); setReadySrc(src) }
+    e.currentTarget.decode().then(done, done)   // 解码完再换上去,不闪黑
+  }
 
   // --- normal pan/zoom handlers ---
   // 放大/缩小到指定屏幕坐标 (clientX, clientY)
@@ -199,7 +214,7 @@ export function PanZoom({
   const reset = () => setT({ scale: 1, x: 0, y: 0 })
   const fitOneToOne = () => {
     const img = imgRef.current
-    if (!img || !base.w) { setT({ scale: 2.5, x: 0, y: 0 }); return }
+    if (!img?.naturalWidth || !base.w) { setT({ scale: 2.5, x: 0, y: 0 }); return }
     setT({ scale: img.naturalWidth / base.w, x: 0, y: 0 })
   }
 
@@ -243,12 +258,26 @@ export function PanZoom({
           position: 'relative',
         }}
       >
+        {placeholder && !ready && (
+          <img
+            key={placeholder}
+            ref={phRef}
+            src={placeholder}
+            draggable={false}
+            alt=""
+            onLoad={() => { recalcBase(); setPhDone(placeholder) }}
+            onError={() => setPhDone(placeholder)}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', userSelect: 'none', filter: filter || undefined, visibility: base.w ? 'visible' : 'hidden' }}
+          />
+        )}
         <img
           ref={imgRef}
-          src={src}
+          src={mainSrc}
           draggable={false}
-          onLoad={recalcBase}
-          style={{ width: '100%', height: '100%', display: 'block', userSelect: 'none', filter: filter || undefined }}
+          alt=""
+          onLoad={onMainLoad}
+          onError={() => mainSrc && setFailedSrc(src)}
+          style={{ width: '100%', height: '100%', display: 'block', userSelect: 'none', filter: filter || undefined, opacity: ready ? 1 : 0 }}
         />
         {children}
         {draftRect && (
@@ -259,6 +288,7 @@ export function PanZoom({
           }} />
         )}
       </div>
+      {!ready && <div className="panzoom-loading">{failedSrc === src ? '高清图加载失败' : '加载高清…'}</div>}
     </div>
   )
 }

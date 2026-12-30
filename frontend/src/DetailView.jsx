@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { bodyLabel } from './clarity.js'
 import { api } from './api.js'
 import { PanZoom } from './PanZoom.jsx'
 import { buildTagTree, tagPath } from './tagTree.js'
@@ -304,7 +305,8 @@ export function DetailView({ shots, startIndex = 0, onClose, onDelete, onUndo, o
             {shot.is_cluster_best && <span style={{color:'var(--accent)'}}>★组内最佳</span>}
           </div>
           <div style={{fontSize:11, color:'var(--muted)', marginTop:2}}>
-            主体锐度 {sharp}
+            {shot.clarity_rel != null && <>总 {shot.clarity_rel} · 眼 {shot.eye_score_rel ?? '—'} · {bodyLabel(shot)} {shot.body_score_rel ?? '—'} · </>}
+            全图锐度 {sharp}
             {eye && <> · 眼部锐度 {eye}</>}
             {aes && <> · 美学 {aes}</>}
             {shot.bird_confidence != null && <> · 鸟检测 {Math.round(shot.bird_confidence * 100)}%</>}
@@ -354,6 +356,7 @@ export function DetailView({ shots, startIndex = 0, onClose, onDelete, onUndo, o
       />
       <PanZoom
         src={api.fullUrl(shot.primary_id)}
+        placeholder={api.quickUrl(shot.primary_id)}
         annotateMode={annotMode}
         onAnnotateRect={onRect}
         onAnnotateClick={onPoint}

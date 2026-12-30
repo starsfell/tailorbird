@@ -9,11 +9,11 @@ from typing import Optional
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app.core import orient
-from app.core.decode import load_preview
+from app.core.decode import load_preview, load_turbo_preview
 
 
 def _normalize(folder: str | None) -> str | None:
@@ -22,6 +22,7 @@ def _normalize(folder: str | None) -> str | None:
     return str(Path(folder).expanduser().resolve())
 
 from app.config import API_PORT, SKILL_PRESETS, DEFAULT_SKILL, HEIF_EXTS, JPEG_EXTS, RAW_EXTS
+from app.core.clarity import cluster_maxima, score_shots
 from app.core.deleter import delete_photos, list_recent_batches, latest_undoable_batch, restore_batch
 from app.core.exif_writer import write_xmp, clear_xmp
 from app.core.file_mover import move_photos
@@ -236,6 +237,90 @@ def list_photos(
     return {"total": total, "items": [dict(r) for r in rows]}
 
 
+def _json_or_none(v):
+    import json
+    try:
+        return json.loads(v) if v else None
+    except ValueError:
+        return None
+
+
+def _clarity_fields(d: dict, best_of: dict[int, dict]) -> dict:
+    """Raw scores plus *_rel: percent of the best shot in the same burst."""
+    best = best_of.get(d.get("cluster_id")) or {}
+    out = {"clarity_source": d.get("clarity_source"), "clarity_done": d.get("clarity_at") is not None}
+    for c in ("clarity", "eye_score", "body_score"):
+        out[c] = d.get(c)
+        out[c + "_rel"] = round(100 * d[c] / best[c]) if d.get(c) is not None and best.get(c) else None
+    return out
+
+
+class ClarityReq(BaseModel):
+    photo_ids: list[int]
+
+
+@app.post("/api/clarity")
+def clarity_for_photos(req: ClarityReq) -> dict:
+    """Scores for a few photos (compare view); computes only the missing ones."""
+    if len(req.photo_ids) > 60:
+        raise HTTPException(400, "too many photos")
+    ph = ",".join("?" * len(req.photo_ids))
+    sql = ("SELECT id, shot_key, eye_score, body_score, clarity, clarity_source, clarity_at, zoom_xy "
+           f"FROM photos WHERE id IN ({ph}) AND deleted_at IS NULL")
+    with tx() as conn:
+        missing = {r["shot_key"] for r in conn.execute(sql, req.photo_ids) if r["clarity_at"] is None}
+    if missing:
+        score_shots(sorted(missing))
+    with tx() as conn:
+        rows = conn.execute(sql, req.photo_ids).fetchall()
+        zoom = {r["id"]: orient.map_point(_json_or_none(r["zoom_xy"]),
+                                          _pick_render_row(conn, r["id"], "orientation")["orientation"])
+                for r in rows}
+    return {"computed": len(missing), "items": [
+        {"primary_id": r["id"], "zoom_xy": zoom[r["id"]],
+         **{c: r[c] for c in ("eye_score", "body_score", "clarity", "clarity_source")}}
+        for r in rows
+    ]}
+
+
+class ClarityFolderReq(BaseModel):
+    folder: str
+
+
+@app.post("/api/clarity/folder")
+def clarity_for_folder(req: ClarityFolderReq) -> dict:
+    """Score every shot of a folder that has no eye/body score yet. Progress
+    and cancel go through /api/scan/status and /api/scan/cancel."""
+    from app.core.scanner import score_clarity
+
+    folder = _normalize(req.folder)
+    with tx() as conn:
+        row = conn.execute("SELECT id FROM folders WHERE path=?", (folder,)).fetchone()
+    if not row:
+        raise HTTPException(404, "folder not found")
+    fid = row["id"]
+    with _scan_lock:
+        prev = _scan_state.get("thread")
+        if prev and prev.is_alive():
+            raise HTTPException(409, "another scan/AI is in progress")
+        progress = ScanProgress(run_ai=False, phase="scoring")
+        _scan_state["progress"] = progress
+        _scan_state["folder"] = folder
+
+        def _runner() -> None:
+            with WakeLock():
+                try:
+                    progress.phase = "cancelled" if score_clarity(fid, progress) else "done"
+                except Exception as e:
+                    progress.phase = "error"
+                    progress.current_path = f"{type(e).__name__}: {e}"
+
+        t = threading.Thread(target=_runner, daemon=True)
+        _scan_state["thread"] = t
+        t.start()
+    return {"started": True}
+
+
 @app.get("/api/similar-groups")
 def similar_groups(folder: Optional[str] = None, threshold: int = 16) -> dict:
     """Visually similar photo groups across the whole folder (ignoring time).
@@ -413,6 +498,7 @@ def list_shots(
     _SORT_COLS = {
         "shot_at", "rating", "iso", "focal_length", "f_number",
         "subject_sharpness", "eye_sharpness", "aesthetic_score", "bird_confidence",
+        "clarity", "eye_score", "body_score",
     }
     sort_col = sort_by if sort_by in _SORT_COLS else "shot_at"
     sort_dir = "DESC" if str(sort_order).lower() == "desc" else "ASC"
@@ -428,6 +514,12 @@ def list_shots(
             MIN(shot_at) AS shot_at,
             MAX(subject_sharpness) AS subject_sharpness,
             MAX(eye_sharpness) AS eye_sharpness,
+            MAX(eye_score) AS eye_score,
+            MAX(body_score) AS body_score,
+            MAX(clarity) AS clarity,
+            MAX(clarity_source) AS clarity_source,
+            MAX(clarity_at) AS clarity_at,
+            MAX(zoom_xy) AS zoom_xy,
             MAX(aesthetic_score) AS aesthetic_score,
             MAX(bird_confidence) AS bird_confidence,
             MAX(bird_bbox) AS bird_bbox,
@@ -458,6 +550,8 @@ def list_shots(
             if folder_row:
                 _reconcile_missing_files(conn, folder_row["id"])
         rows = conn.execute(sql, [*params, limit, offset]).fetchall()
+        # Cluster ids are only unique within a folder.
+        best_of = cluster_maxima(folder_row["id"]) if folder and folder_row else {}
         # Fetch tags for every photo in this page's shots in one shot.
         all_member_ids: list[int] = []
         for r in rows:
@@ -541,6 +635,8 @@ def list_shots(
                     "shot_at": d["shot_at"],
                     "subject_sharpness": d["subject_sharpness"],
                     "eye_sharpness": d["eye_sharpness"],
+                    **_clarity_fields(d, best_of),
+                    "zoom_xy": orient.map_point(_maybe_json(d["zoom_xy"]), d["orientation"]),
                     "aesthetic_score": d["aesthetic_score"],
                     "bird_confidence": d["bird_confidence"],
                     "bird_bbox": orient.map_bbox(_maybe_json(d["bird_bbox"]), d["orientation"]),
@@ -610,8 +706,8 @@ def get_thumb(photo_id: int):
     o = orient.norm(row["orientation"])
     if o == 1:
         return FileResponse(p, media_type="image/webp")
-    return StreamingResponse(io.BytesIO(_rotated_thumb(str(p), o)), media_type="image/webp",
-                             headers={"Cache-Control": "public, max-age=86400"})
+    return Response(_rotated_thumb(str(p), o), media_type="image/webp",
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 @lru_cache(maxsize=4000)
@@ -633,13 +729,15 @@ def get_photo_detail(photo_id: int) -> dict:
                       eye_visibility, focus_point, focus_weight, is_flying,
                       is_over, is_under, rating, pick,
                       iso, f_number, exposure_time, focal_length, lens_model, camera_model,
-                      cluster_id, is_cluster_best, user_mark, error, orientation
+                      cluster_id, is_cluster_best, user_mark, error, orientation, folder_id,
+                      eye_score, body_score, clarity, clarity_source, clarity_at
                FROM photos WHERE id=?""",
             (photo_id,),
         ).fetchone()
     if not row:
         raise HTTPException(404, "photo not found")
     d = dict(row)
+    d.update(_clarity_fields(d, cluster_maxima(d["folder_id"])))
     import json
     for k in ("bird_bbox", "eye_xy", "focus_point"):
         if d.get(k):
@@ -660,9 +758,10 @@ def get_photo_detail(photo_id: int) -> dict:
 
 
 @app.get("/api/full/{photo_id}")
-def get_full(photo_id: int, max_side: int = 2400):
+def get_full(photo_id: int, max_side: int = 2400, quick: bool = False):
     """Return a JPEG preview. Uses the cached medium preview when available
-    (avoiding RAW decode entirely); otherwise decodes on demand."""
+    (avoiding RAW decode entirely); otherwise decodes on demand. `quick` serves
+    the camera's small embedded preview, a placeholder until the big one loads."""
     with tx() as conn:
         row = _pick_render_row(conn, photo_id, "path, medium_path, orientation")
     if not row:
@@ -679,7 +778,7 @@ def get_full(photo_id: int, max_side: int = 2400):
     if not p.exists():
         raise HTTPException(404, "file missing on disk")
     try:
-        img = load_preview(p)
+        img = load_turbo_preview(p)[0] if quick else load_preview(p)
     except Exception as e:
         raise HTTPException(500, f"decode failed: {type(e).__name__}: {e}")
     if max(img.size) > max_side:
@@ -688,9 +787,10 @@ def get_full(photo_id: int, max_side: int = 2400):
     img = orient.rotate_image(img, o)
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "JPEG", quality=88)
-    buf.seek(0)
-    return StreamingResponse(buf, media_type="image/jpeg",
-                             headers={"Cache-Control": "public, max-age=86400"})
+    # Not StreamingResponse(buf): iterating a BytesIO splits the JPEG at every
+    # newline byte, ~17k chunks and over a second per image.
+    return Response(buf.getvalue(), media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 class DeleteReq(BaseModel):
@@ -1409,7 +1509,8 @@ def annotate(req: AnnotateReq) -> dict:
                      eye_sharpness = ?,
                      subject_sharpness = COALESCE(?, subject_sharpness),
                      focus_weight = ?,
-                     eye_visibility = ?
+                     eye_visibility = ?,
+                     zoom_xy = ?
                    WHERE id=?""",
                 (
                     _json.dumps(req.bird_bbox),
@@ -1418,6 +1519,7 @@ def annotate(req: AnnotateReq) -> dict:
                     subj_sharp,
                     fw,
                     1.0 if eye_norm else None,
+                    _json.dumps(eye_norm or [bx + bw / 2, by + bh / 2]),
                     m["id"],
                 ),
             )
@@ -1686,7 +1788,9 @@ class RecomputeReq(BaseModel):
 @app.post("/api/recompute")
 def recompute(req: RecomputeReq) -> dict:
     """Re-run clustering + ratings (optionally re-runs AI) without rescanning files."""
-    from app.core.scanner import _cluster_photos, _apply_ratings, analyze_files, unscored_paths
+    from app.core.scanner import (
+        _apply_ratings, _cluster_photos, analyze_files, score_clarity, unscored_paths,
+    )
 
     folder = _normalize(req.folder)
     with tx() as conn:
@@ -1722,8 +1826,11 @@ def recompute(req: RecomputeReq) -> dict:
                                     _apply_ratings(fid, skill=req.preset)
                                     progress.phase = "cancelled"
                                     return
-                                progress.done = progress.total = 0
-                                progress.phase = "ai_analyzing"
+                            if score_clarity(fid, progress):
+                                progress.phase = "cancelled"
+                                return
+                            progress.done = progress.total = 0
+                            progress.phase = "ai_analyzing"
                             def _cb(d, t):
                                 progress.done = d; progress.total = t
                             run_ai_for_folder(fid, on_progress=_cb)
