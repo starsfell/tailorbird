@@ -1088,7 +1088,8 @@ export default function App() {
             pickShots.length === 0
               ? <div className="empty">在网格里多选照片后按 Y(或点「选片」)进入选片</div>
               : <PickView shots={pickShots} selected={selected} setSelected={setSelected} onOpen={openDetail} onGrade={onGrade}
-                  rejectedIds={pickRejected} onReject={onRejectPick} />
+                  rejectedIds={pickRejected} onReject={onRejectPick}
+                  onScored={() => refreshShotsRef.current()} />
           ) : (
             <Clusters shots={shots} selected={selected} setSelected={setSelected} onOpen={openDetail} />
           )}

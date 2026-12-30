@@ -1,7 +1,7 @@
 import React, { memo } from 'react'
 import { api } from './api.js'
 import { gradeOf } from './grades.js'
-import { bodyLabel } from './clarity.js'
+import { CLARITY_TIP, bodyLabel } from './clarity.js'
 
 const REFINE_TAG = '精修'
 const KEEP_TAG = '保留'
@@ -13,7 +13,7 @@ function Stars({ n }) {
 }
 
 // memo:上万张的网格里点选一张时,只重画变化的格子
-export const Tile = memo(function Tile({ shot, selected, onToggle, onOpen, showTags = false, highlighted = false, className, largeSrc, imgStyle, onThumbLoad, children }) {
+export const Tile = memo(function Tile({ shot, selected, onToggle, onOpen, showTags = false, highlighted = false, className, largeSrc, imgStyle, onThumbLoad, scores, fullScores = false, children }) {
   const cls = ['tile']
   if (className) cls.push(className)
   if (selected) cls.push('selected')
@@ -58,7 +58,17 @@ export const Tile = memo(function Tile({ shot, selected, onToggle, onOpen, showT
         <span className="badge">{shot.formats.join('+')}</span>
         <span className="stem" title={shot.stem}>{shot.stem}</span>
         <span className="meta-right">
-          {shot.clarity_rel != null ? (
+          {scores && (scores.pending || scores.clarity != null) ? (
+            <span className={'badge clarity' + (scores.top ? ' top' : '')} title={CLARITY_TIP}>
+              总{scores.pending ? '…' : scores.clarity}
+              {fullScores && !scores.pending && (
+                <>
+                  <i className={scores.eye_score === 100 ? 'top' : ''}>眼{scores.eye_score ?? '—'}</i>
+                  <i className={scores.body_score === 100 ? 'top' : ''}>{scores.source === 'af' ? '焦' : '身'}{scores.body_score ?? '—'}</i>
+                </>
+              )}
+            </span>
+          ) : shot.clarity_rel != null ? (
             <span className={'badge clarity' + (shot.clarity_top ? ' top' : '')}
               title={`清晰度(眼、身以组内最清楚的为 100;总分 = 眼 75% + 身 25%):总分 ${shot.clarity_rel} · 眼睛 ${shot.eye_score_rel ?? '—'} · ${bodyLabel(shot) === '焦' ? '对焦点' : '身体'} ${shot.body_score_rel ?? '—'}`}>
               总{shot.clarity_rel}

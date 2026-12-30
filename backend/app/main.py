@@ -22,7 +22,7 @@ def _normalize(folder: str | None) -> str | None:
     return str(Path(folder).expanduser().resolve())
 
 from app.config import API_PORT, SKILL_PRESETS, DEFAULT_SKILL, HEIF_EXTS, JPEG_EXTS, RAW_EXTS
-from app.core.clarity import cluster_maxima, relative_scores, score_shots
+from app.core.clarity import cluster_maxima, relative_scores, score_shots, update_cluster_best
 from app.core.deleter import delete_photos, list_recent_batches, latest_undoable_batch, restore_batch
 from app.core.exif_writer import write_xmp, clear_xmp
 from app.core.file_mover import move_photos
@@ -551,6 +551,8 @@ def list_shots(
             folder_row = conn.execute("SELECT id FROM folders WHERE path=?", (folder,)).fetchone()
             if folder_row:
                 _reconcile_missing_files(conn, folder_row["id"])
+                # Compare / pick view may have scored shots, or the best one was deleted.
+                update_cluster_best(conn, folder_row["id"])
         rows = conn.execute(sql, [*params, limit, offset]).fetchall()
         # Cluster ids are only unique within a folder.
         best_of = cluster_maxima(folder_row["id"]) if folder and folder_row else {}

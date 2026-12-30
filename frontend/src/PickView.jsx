@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Tile } from './Tile.jsx'
 import { api } from './api.js'
 import { GRADES, gradeOf } from './grades.js'
+import { relativeScores } from './clarity.js'
 
 const SIZE_MIN = 180
 const SIZE_MAX = 600
 const SIZE_STEP = 40
+const SCORE_BATCH = 8         // 每批约 1 秒,分数边算边出
 // 格子超过缩略图本身的分辨率(320px)就换中等预览,否则放大会糊。
 const THUMB_PX = 340
 const PREVIEW_PX = 1200
@@ -54,7 +56,7 @@ function zoomStyle(shot, aspect, zoom, pan) {
 
 // 选片页:网格多选后按 Y 进来,只看这一批;大格子看姿态/构图,打 A/B/C/D 等级。
 // 选中状态复用 App 的 selected,所以底栏的精修/保留/移走/对比照常可用。
-export function PickView({ shots, selected, setSelected, onOpen, onGrade, rejectedIds, onReject }) {
+export function PickView({ shots, selected, setSelected, onOpen, onGrade, rejectedIds, onReject, onScored }) {
   const [size, setSize] = useState(() => {
     try { return clampSize(Number(localStorage.getItem('pickTileSize')) || 320) } catch { return 320 }
   })
@@ -72,6 +74,59 @@ export function PickView({ shots, selected, setSelected, onOpen, onGrade, reject
     (a.shot_at ?? Infinity) - (b.shot_at ?? Infinity) ||
     (a.stem || '').localeCompare(b.stem || '', undefined, { numeric: true })
   ), [shots])
+
+  // 清晰度:没算过的按显示顺序一小批一小批现算;离开选片页就停,算过的都已存好
+  const [scores, setScores] = useState({})
+  const [scoreState, setScoreState] = useState({ left: 0, error: false })
+  const scoresRef = useRef({})
+  const onScoredRef = useRef(onScored)
+  onScoredRef.current = onScored
+  const idsKey = sorted.map(s => s.primary_id).join(',')
+  useEffect(() => {
+    let alive = true, computed = 0
+    const todo = sorted.filter(s => !s.clarity_done && !scoresRef.current[s.primary_id]).map(s => s.primary_id)
+    const run = async () => {
+      for (let i = 0; i < todo.length && alive; i += SCORE_BATCH) {
+        setScoreState({ left: todo.length - i, error: false })
+        try {
+          const r = await api.clarity(todo.slice(i, i + SCORE_BATCH))
+          computed += r.computed
+          scoresRef.current = { ...scoresRef.current, ...Object.fromEntries(r.items.map(x => [x.primary_id, x])) }
+          setScores(scoresRef.current)
+        } catch {
+          if (alive) setScoreState({ left: todo.length - i, error: true })
+          break
+        }
+        if (alive && i + SCORE_BATCH >= todo.length) setScoreState({ left: 0, error: false })
+      }
+      if (computed) onScoredRef.current?.()   // 让网格也拿到新分数
+    }
+    if (todo.length) run(); else setScoreState({ left: 0, error: false })
+    return () => { alive = false }
+  }, [idsKey])
+
+  // 相对分只在同一组连拍里可比:按连拍组分开算,组里只有一张的不显示。
+  // 用整批(含未选中、不看等级筛选),这样筛选或藏起几张时数字不会变。
+  const relById = useMemo(() => {
+    const groups = new Map()
+    for (const s of sorted) {
+      if (s.cluster_id == null) continue
+      if (!groups.has(s.cluster_id)) groups.set(s.cluster_id, [])
+      groups.get(s.cluster_id).push({ ...s, ...scores[s.primary_id] })
+    }
+    const out = {}
+    for (const list of groups.values()) {
+      if (list.length < 2) continue
+      const rel = relativeScores(list)
+      const top = Math.max(...list.map(s => rel[s.primary_id].clarity ?? 0))
+      for (const s of list) {
+        const r = rel[s.primary_id]
+        const done = s.clarity_done || !!scores[s.primary_id]
+        out[s.primary_id] = { ...r, source: s.clarity_source, top: r.clarity != null && r.clarity === top, pending: !done && !scoreState.error }
+      }
+    }
+    return out
+  }, [sorted, scores, scoreState.error])
 
   // 「未选中」的不进全部/等级视图,只在「未选中」里能看到并恢复
   const rejected = useMemo(() => sorted.filter(s => rejectedIds?.has(s.primary_id)), [sorted, rejectedIds])
@@ -210,6 +265,11 @@ export function PickView({ shots, selected, setSelected, onOpen, onGrade, reject
             未选中 {rejected.length}
           </button>
         )}
+        {scoreState.left > 0 && (
+          <span style={{color:'var(--muted)', fontSize:11}}>
+            {scoreState.error ? '清晰度没算完,重新进选片页会接着算' : `算清晰度,还剩 ${scoreState.left} 张…`}
+          </span>
+        )}
         <span className="pick-size" style={{marginLeft:'auto'}} title="联动放大:对准鸟眼(没有则鸟身/中心);⌘+滚轮 或 [ ] 调,放大后可拖动">
           <span style={{color:'var(--muted)', fontSize:11}}>放大</span>
           <input
@@ -256,6 +316,8 @@ export function PickView({ shots, selected, setSelected, onOpen, onGrade, reject
                 onToggle={handleTileClick}
                 onOpen={(sh) => onOpen(sh, visible)}
                 className="pick-tile"
+                scores={relById[s.primary_id]}
+                fullScores={size >= 260}
                 largeSrc={useLarge ? api.fullUrl(s.primary_id, previewPx) : null}
                 imgStyle={zoomStyle(s, aspects[s.primary_id], zoom, pan)}
                 onThumbLoad={e => {

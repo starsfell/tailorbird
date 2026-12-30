@@ -426,6 +426,8 @@ def _cluster_photos(folder_id: int) -> None:
                         "UPDATE photos SET cluster_id=?, is_cluster_best=? WHERE id=?",
                         (idx, is_best, pid),
                     )
+        from app.core.clarity import update_cluster_best
+        update_cluster_best(conn, folder_id)
 
 
 
@@ -579,7 +581,7 @@ def score_clarity(
     folder_id: int, progress: ScanProgress, only_shot_keys: set[str] | None = None,
 ) -> bool:
     """Eye/body scores for shots that lack them. Returns True if cancelled."""
-    from app.core.clarity import score_shots, unscored_shots
+    from app.core.clarity import score_shots, unscored_shots, update_cluster_best
 
     keys = unscored_shots(folder_id)
     if only_shot_keys is not None:
@@ -590,7 +592,10 @@ def score_clarity(
 
     progress.done, progress.total = 0, len(keys)
     progress.phase = "scoring"
-    return score_shots(keys, _cb, lambda: progress.cancelled) if keys else False
+    cancelled = score_shots(keys, _cb, lambda: progress.cancelled) if keys else False
+    with tx() as conn:
+        update_cluster_best(conn, folder_id)
+    return cancelled
 
 
 def scan_folder(

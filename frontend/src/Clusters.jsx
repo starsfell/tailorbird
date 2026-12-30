@@ -50,7 +50,7 @@ export function Clusters({ shots, selected, setSelected, onOpen }) {
   return (
     <div>
       <div style={{color:'var(--muted)', fontSize:12, marginBottom:8}}>
-        共 {groups.length} 组连拍。每组绿框为推荐保留(清晰度最高),其余建议删除。双击图片放大看眼睛。
+        共 {groups.length} 组连拍。每组绿框为推荐保留(清晰度总分最高;没算完总分的组按旧锐度),其余建议删除。双击图片放大看眼睛。
       </div>
       {groups.map(g => (
         <div key={g.cid} style={{marginBottom:12}}>

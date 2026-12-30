@@ -293,3 +293,32 @@ def cluster_maxima(folder_id: int) -> dict[int, dict]:
             if best:
                 best["top_rel"] = max(best.get("top_rel", 0), relative_scores(dict(r), best)["clarity"] or 0)
         return out
+
+
+def update_cluster_best(conn, folder_id: int) -> None:
+    """Point is_cluster_best at the highest total in each burst. Bursts with a shot
+    not scored yet keep the sharpness-based choice made by _cluster_photos."""
+    clusters: dict[int, dict[str, dict]] = {}
+    for r in conn.execute(
+        "SELECT cluster_id, shot_key, MAX(eye_score) AS eye_score, MAX(body_score) AS body_score, "
+        "MAX(clarity) AS clarity, MAX(clarity_at) AS clarity_at, MAX(is_cluster_best) AS was "
+        "FROM photos WHERE folder_id=? AND deleted_at IS NULL AND cluster_id IS NOT NULL "
+        "GROUP BY cluster_id, shot_key ORDER BY MIN(shot_at), shot_key",
+        (folder_id,),
+    ):
+        clusters.setdefault(r["cluster_id"], {})[r["shot_key"]] = dict(r)
+    for cid, shots in clusters.items():
+        if any(s["clarity_at"] is None for s in shots.values()):
+            continue
+        best = {c: max(s[c] or 0 for s in shots.values()) for c in ("eye_score", "body_score")}
+        ranked = {k: (t, s["clarity"] or 0) for k, s in shots.items()
+                  if (t := relative_scores(s, best)["clarity"]) is not None}
+        if not ranked:
+            continue
+        top = max(ranked, key=ranked.get)    # equal totals: the higher raw score
+        if [k for k, s in shots.items() if s["was"]] != [top]:
+            conn.execute(
+                "UPDATE photos SET is_cluster_best=(shot_key=?) "
+                "WHERE folder_id=? AND cluster_id=? AND deleted_at IS NULL",
+                (top, folder_id, cid),
+            )
