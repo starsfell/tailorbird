@@ -18,7 +18,7 @@ from app.config import (
     THUMB_SIZE,
     THUMBS_DIR,
 )
-from app.core.decode import load_scan_preview, make_thumbnail, preview_orientation, to_grayscale_array
+from app.core.decode import load_scan_preview, load_turbo_preview, make_thumbnail, preview_orientation, to_grayscale_array
 from app.core.exif import ExifPool, parse_focus_point, parse_shot_at, read_exif
 from app.core.hashing import compute_phash, hamming
 from app.core.rating import RatingInput, compute_rating
@@ -39,6 +39,7 @@ class ScanProgress:
     # idle | scanning | analyzing | clustering | ai_analyzing | done | cancelled
     phase: str = "idle"
     run_ai: bool = True
+    turbo: bool = False  # thumbnails + EXIF only: no sharpness, phash or rating
     cancelled: bool = False  # set by /api/scan/cancel; checked at safe points
 
 
@@ -81,10 +82,21 @@ def _adopt_nested_photos(folder_id: int, folder: Path) -> int:
 def _existing_paths(folder_id: int) -> dict[str, dict]:
     with tx() as conn:
         rows = conn.execute(
-            "SELECT path, mtime, size, analyzed_at FROM photos WHERE folder_id=?",
+            "SELECT path, mtime, size, analyzed_at, phash, error FROM photos WHERE folder_id=?",
             (folder_id,),
         ).fetchall()
     return {r["path"]: dict(r) for r in rows}
+
+
+def unscored_paths(folder_id: int) -> list[Path]:
+    """Photos only turbo-scanned so far (no sharpness / phash) and still on disk."""
+    with tx() as conn:
+        rows = conn.execute(
+            "SELECT path FROM photos WHERE folder_id=? AND deleted_at IS NULL "
+            "AND analyzed_at IS NOT NULL AND phash IS NULL AND error IS NULL",
+            (folder_id,),
+        ).fetchall()
+    return [p for p in (Path(r["path"]) for r in rows) if p.is_file()]
 
 
 def _parse_basic_exif(exif: dict) -> dict:
@@ -140,8 +152,13 @@ def _parse_keywords(exif: dict) -> list[str]:
     return out
 
 
-def _analyze_one(path: Path, exif_reader: Callable[[Path], dict] = read_exif) -> dict:
-    """Heavy per-file work: decode preview, EXIF (incl. AF point), thumb, sharpness, phash."""
+def _analyze_one(
+    path: Path,
+    exif_reader: Callable[[Path], dict] = read_exif,
+    turbo: bool = False,
+) -> dict:
+    """Heavy per-file work: decode preview, EXIF (incl. AF point), thumb, sharpness, phash.
+    `turbo` leaves sharpness and phash NULL and decodes a much smaller preview."""
     base = {
         "path": str(path),
         "stem": path.stem,
@@ -162,7 +179,7 @@ def _analyze_one(path: Path, exif_reader: Callable[[Path], dict] = read_exif) ->
         "keywords": [],
     }
     try:
-        img, (w, h) = load_scan_preview(path)
+        img, (w, h) = load_turbo_preview(path) if turbo else load_scan_preview(path)
         exif = exif_reader(path)
         shot_at = parse_shot_at(exif)
         focus = parse_focus_point(exif)
@@ -172,9 +189,11 @@ def _analyze_one(path: Path, exif_reader: Callable[[Path], dict] = read_exif) ->
         thumb_path = THUMBS_DIR / f"{path.stem}_{abs(hash(str(path))) & 0xFFFFFFFF:08x}.webp"
         thumb.save(thumb_path, "WEBP", quality=82)
 
-        gray = to_grayscale_array(img, max_side=1024)
-        sharp = sharpness_score(gray)
-        phash = compute_phash(img)
+        sharp = phash = None
+        if not turbo:
+            gray = to_grayscale_array(img, max_side=1024)
+            sharp = sharpness_score(gray)
+            phash = compute_phash(img)
 
         base.update({
             "shot_at": shot_at,
@@ -259,13 +278,19 @@ def _apply_ratings(folder_id: int, skill: str = DEFAULT_SKILL) -> None:
             """
             SELECT id, subject_sharpness, eye_sharpness, eye_visibility, aesthetic_score,
                    bird_confidence, focus_weight, is_flying, is_cluster_best,
-                   is_over, is_under
+                   is_over, is_under, error
             FROM photos
             WHERE folder_id=? AND deleted_at IS NULL
             """,
             (folder_id,),
         ).fetchall()
         for r in rows:
+            if r["error"] is None and all(
+                r[c] is None for c in ("subject_sharpness", "eye_sharpness", "bird_confidence")
+            ):
+                # Turbo-scanned: nothing measured, so no rating rather than 0 stars.
+                conn.execute("UPDATE photos SET rating=NULL WHERE id=?", (r["id"],))
+                continue
             inp = RatingInput(
                 bird_confidence=r["bird_confidence"],
                 subject_sharpness=r["subject_sharpness"],
@@ -312,7 +337,8 @@ def _cluster_photos(folder_id: int) -> None:
             """
             SELECT id, stem, shot_key, ext, shot_at, phash, subject_sharpness
             FROM photos
-            WHERE folder_id=? AND deleted_at IS NULL AND phash IS NOT NULL
+            WHERE folder_id=? AND deleted_at IS NULL
+              AND (phash IS NOT NULL OR (analyzed_at IS NOT NULL AND error IS NULL))
             ORDER BY shot_at IS NULL, shot_at, id
             """,
             (folder_id,),
@@ -331,6 +357,7 @@ def _cluster_photos(folder_id: int) -> None:
                     "shot_at": d["shot_at"],
                     "phash": d["phash"],
                     "sharpness": d["subject_sharpness"] or 0.0,
+                    "scored": d["subject_sharpness"] is not None,
                     "member_ids": [d["id"]],
                     "best_ext": d["ext"],
                 }
@@ -339,8 +366,9 @@ def _cluster_photos(folder_id: int) -> None:
                 s["member_ids"].append(d["id"])
                 if (d["subject_sharpness"] or 0) > s["sharpness"]:
                     s["sharpness"] = d["subject_sharpness"] or 0
+                s["scored"] = s["scored"] or d["subject_sharpness"] is not None
                 # prefer ARW phash as representative (more reliable than HIF preview)
-                if d["ext"] == ".arw":
+                if d["ext"] == ".arw" and d["phash"]:
                     s["phash"] = d["phash"]
                     s["best_ext"] = ".arw"
                 if d["shot_at"] is not None and s["shot_at"] is None:
@@ -382,7 +410,8 @@ def _cluster_photos(folder_id: int) -> None:
             (folder_id,),
         )
         for idx, group in enumerate(clusters):
-            best_shot = max(group, key=lambda s: s["sharpness"])
+            # Turbo-scanned shots have no sharpness: no "best" to recommend.
+            best_shot = max((s for s in group if s["scored"]), key=lambda s: s["sharpness"], default=None)
             for s in group:
                 is_best = 1 if s is best_shot else 0
                 for pid in s["member_ids"]:
@@ -498,6 +527,47 @@ def _apply_auto_tags(folder_id: int) -> None:
                      sort_key=lambda kv: float(kv[0].split("/")[1]))
 
 
+def analyze_files(
+    folder_id: int,
+    todo: list[Path],
+    progress: ScanProgress,
+    max_workers: int | None = None,
+    on_update: Callable[[ScanProgress], None] | None = None,
+) -> bool:
+    """Analyze `todo` in parallel and store the results. Returns True if the
+    user cancelled part-way (whatever finished is kept)."""
+    progress.total = len(todo)
+    progress.done = 0
+    progress.failed = 0
+    progress.phase = "analyzing"
+    if on_update:
+        on_update(progress)
+
+    cancelled = False
+    # Leave two cores free so the UI stays responsive during a scan.
+    workers = max_workers or max(4, min(8, (os.cpu_count() or 4) - 2))
+    with ExifPool() as exif_pool, ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = {ex.submit(_analyze_one, f, exif_pool.read, progress.turbo): f for f in todo}
+        for fut in as_completed(futures):
+            if progress.cancelled:
+                # Stop dispatching; cancel any not-yet-started analyses. Running
+                # ones finish on their own when the pool shuts down below.
+                for pending in futures:
+                    pending.cancel()
+                cancelled = True
+                break
+            rec = fut.result()
+            _upsert_photo(folder_id, rec)
+            _sync_tags_from_keywords(rec)
+            progress.done += 1
+            if rec.get("error"):
+                progress.failed += 1
+            progress.current_path = rec["path"]
+            if on_update:
+                on_update(progress)
+    return cancelled
+
+
 def scan_folder(
     folder: str | Path | None = None,
     progress: ScanProgress | None = None,
@@ -559,39 +629,13 @@ def scan_folder(
             and prev.get("analyzed_at")
             and prev.get("mtime") == st.st_mtime
             and prev.get("size") == st.st_size
+            # Only turbo-scanned so far: a normal scan fills in the scores.
+            and (progress.turbo or prev["phash"] is not None or prev["error"])
         ):
             continue
         todo.append(f)
 
-    progress.total = len(todo)
-    progress.done = 0
-    progress.failed = 0
-    progress.phase = "analyzing"
-    if on_update:
-        on_update(progress)
-
-    cancelled = False
-    # Leave two cores free so the UI stays responsive during a scan.
-    workers = max_workers or max(4, min(8, (os.cpu_count() or 4) - 2))
-    with ExifPool() as exif_pool, ThreadPoolExecutor(max_workers=workers) as ex:
-        futures = {ex.submit(_analyze_one, f, exif_pool.read): f for f in todo}
-        for fut in as_completed(futures):
-            if progress.cancelled:
-                # Stop dispatching; cancel any not-yet-started analyses. Running
-                # ones finish on their own when the pool shuts down below.
-                for pending in futures:
-                    pending.cancel()
-                cancelled = True
-                break
-            rec = fut.result()
-            _upsert_photo(folder_id, rec)
-            _sync_tags_from_keywords(rec)
-            progress.done += 1
-            if rec.get("error"):
-                progress.failed += 1
-            progress.current_path = rec["path"]
-            if on_update:
-                on_update(progress)
+    cancelled = analyze_files(folder_id, todo, progress, max_workers, on_update)
 
     # Always finalize whatever was analyzed so the partial result is usable.
     progress.phase = "clustering"

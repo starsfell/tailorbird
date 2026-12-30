@@ -20,6 +20,8 @@ import { ScanProgress } from './ScanProgress.jsx'
 const REFINE_TAG = '精修'   // 批量打"精修"标签 / 移动到「精修」子文件夹用的固定标签名
 const KEEP_TAG = '保留'     // 批量打"保留"标签用的固定标签名
 
+const TURBO_TIP = '只出缩略图和拍摄参数,不算清晰度/相似度/星级;连拍组只按时间分。之后可用「快速扫描」或「重跑 AI」补上'
+
 const PHASE_LABEL = {
   idle: '空闲',
   scanning: '扫描目录…',
@@ -312,12 +314,12 @@ export default function App() {
     setShots([]); setShotsBeforeTagFilter([]); setTotal(0)
   }
 
-  const onScan = async (runAi = true, folderArg = null) => {
+  const onScan = async (mode = 'ai', folderArg = null) => {
     const target = (folderArg ?? folder).trim()
     if (!target) return
     beginFreshScan(target)
     setBusy(true)
-    try { await api.startScan(target, runAi) }
+    try { await api.startScan(target, mode) }
     catch (e) { scanningFolderRef.current = null; alert('扫描启动失败: ' + e.message); setBusy(false); return }
     await waitForScan()
     scanningFolderRef.current = null
@@ -327,13 +329,13 @@ export default function App() {
     await refreshFolders()
   }
 
-  const onScanFiles = async (runAi = true, filesArg = null, folderArg = null) => {
+  const onScanFiles = async (mode = 'ai', filesArg = null, folderArg = null) => {
     const files = filesArg ?? pickedFiles
     if (!files.length) return
     const target = folderArg ?? folder
     beginFreshScan(target)
     setBusy(true)
-    try { await api.startScanFiles(files, runAi) }
+    try { await api.startScanFiles(files, mode) }
     catch (e) { scanningFolderRef.current = null; alert('扫描启动失败: ' + e.message); setBusy(false); return }
     const phase = await waitForScan()
     scanningFolderRef.current = null
@@ -354,23 +356,23 @@ export default function App() {
 
   // ── 首页(引导页)入口 ───────────────────────────────────────────────
   // 新建任务 = 选文件夹/文件 → 进入工作区并开始扫描; 历史 = 直接打开已扫描目录
-  const onHomePickFolder = async (runAi = true) => {
+  const onHomePickFolder = async (mode = 'ai') => {
     let r
     try { r = await api.pickFolder() } catch (e) { alert('打开选择框失败: ' + e.message); return }
     if (!r.path) return
     setFolder(r.path); setPickedFiles([]); setSubsetStems(new Set()); setView('workspace')
     const known = folders.some(f => f.path === r.path)
-    if (!known) await onScan(runAi, r.path)   // 新文件夹才扫描; 已扫过的直接打开
+    if (!known) await onScan(mode, r.path)   // 新文件夹才扫描; 已扫过的直接打开
   }
 
-  const onHomePickFiles = async (runAi = true) => {
+  const onHomePickFiles = async (mode = 'ai') => {
     let r
     try { r = await api.pickFiles() } catch (e) { alert('打开选择框失败: ' + e.message); return }
     if (!r.files || !r.files.length) return
     setPickedFiles(r.files)
     if (r.folder) setFolder(r.folder)
     setView('workspace')
-    await onScanFiles(runAi, r.files, r.folder)
+    await onScanFiles(mode, r.files, r.folder)
   }
 
   const onOpenTask = (path) => { setFolder(path); setPickedFiles([]); setSubsetStems(new Set()); setView('workspace') }
@@ -670,6 +672,8 @@ export default function App() {
   }, [view, shots, selected, detail, compare, tagDialogIds, stackDialogOpen, tab, viewShots, allTags])
 
   const scanActive = ['scanning', 'analyzing', 'clustering', 'ai_analyzing'].includes(scanStatus?.phase)
+  const phaseLabel = scanStatus?.turbo && scanStatus.phase === 'analyzing'
+    ? '抽预览/读参数' : PHASE_LABEL[scanStatus?.phase]
   const statusText = [
     scanStatus
       ? `${PHASE_LABEL[scanStatus.phase] || scanStatus.phase}${scanStatus.total ? ` ${scanStatus.done}/${scanStatus.total}` : ''}`
@@ -771,13 +775,15 @@ export default function App() {
         )}
         {pickedFiles.length > 0 ? (
           <>
-            <button className="primary" onClick={() => onScanFiles(true)} disabled={busy || folderActionBusy}>{busy ? '处理中…' : `扫描选中 ${pickedFiles.length} 张+AI`}</button>
-            <button onClick={() => onScanFiles(false)} disabled={busy || folderActionBusy} title="只抽预览/EXIF,跳过 AI">快速扫描选中</button>
+            <button className="primary" onClick={() => onScanFiles('ai')} disabled={busy || folderActionBusy}>{busy ? '处理中…' : `扫描选中 ${pickedFiles.length} 张+AI`}</button>
+            <button onClick={() => onScanFiles('fast')} disabled={busy || folderActionBusy} title="只抽预览/EXIF,跳过 AI">快速扫描选中</button>
+            <button onClick={() => onScanFiles('turbo')} disabled={busy || folderActionBusy} title={TURBO_TIP}>极速扫描选中</button>
           </>
         ) : (
           <>
-            <button className="primary" onClick={() => onScan(true)} disabled={busy || folderActionBusy || !folder.trim()}>{busy ? '处理中…' : '扫描+AI'}</button>
-            <button onClick={() => onScan(false)} disabled={busy || folderActionBusy || !folder.trim()} title="只抽预览/EXIF,跳过 AI(适合非鸟摄,快很多)">快速扫描</button>
+            <button className="primary" onClick={() => onScan('ai')} disabled={busy || folderActionBusy || !folder.trim()}>{busy ? '处理中…' : '扫描+AI'}</button>
+            <button onClick={() => onScan('fast')} disabled={busy || folderActionBusy || !folder.trim()} title="只抽预览/EXIF,跳过 AI(适合非鸟摄,快很多)">快速扫描</button>
+            <button onClick={() => onScan('turbo')} disabled={busy || folderActionBusy || !folder.trim()} title={TURBO_TIP}>极速扫描</button>
           </>
         )}
         {busy && (
@@ -785,7 +791,7 @@ export default function App() {
         )}
         <button onClick={onRerunAi} disabled={busy || folderActionBusy || !folder} title="只重跑 AI,不重新扫描">重跑 AI</button>
         {scanActive
-          ? <ScanProgress status={scanStatus} label={PHASE_LABEL[scanStatus.phase]} />
+          ? <ScanProgress status={scanStatus} label={phaseLabel} />
           : <div className="status">{statusText}</div>}
         <div className="tabs">
           <button className={tab === 'grid' ? 'active' : ''} onClick={() => setTab('grid')}>网格</button>

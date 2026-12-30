@@ -20,8 +20,14 @@ function fmtSize(bytes) {
   return `${n.toFixed(n >= 10 || i === 0 ? 0 : 1)} ${units[i]}`
 }
 
+const SCAN_MODES = [
+  { key: 'turbo', label: '极速', hint: '只出缩略图和拍摄参数,不算清晰度、相似度和星级,最快' },
+  { key: 'fast', label: '快速', hint: '加上清晰度、相似度和基础星级,不跑 AI' },
+  { key: 'ai', label: '扫描+AI', hint: '再加鸟类识别、眼部清晰度和美学评分,量大会较慢' },
+]
+
 export function HomeView({ folders, busy, managingFolders, onPickFolder, onPickFiles, onOpenTask, onManageFolders }) {
-  const [runAi, setRunAi] = useState(false)
+  const [mode, setMode] = useState('fast')
   const selection = useFolderSelection(folders)
   const disabled = busy || managingFolders
   return (
@@ -29,21 +35,25 @@ export function HomeView({ folders, busy, managingFolders, onPickFolder, onPickF
       <div className="home-hero">
         <h1 className="home-logo">Tailorbird ｜ 捡鸟</h1>
         <div className="home-actions">
-          <button className="home-card" onClick={() => onPickFolder(runAi)} disabled={disabled}>
+          <button className="home-card" onClick={() => onPickFolder(mode)} disabled={disabled}>
             <div className="home-card-icon"><IconFolder size={32} /></div>
             <div className="home-card-title">选择文件夹</div>
             <div className="home-card-sub">扫描整个文件夹里的照片</div>
           </button>
-          <button className="home-card" onClick={() => onPickFiles(runAi)} disabled={disabled}>
+          <button className="home-card" onClick={() => onPickFiles(mode)} disabled={disabled}>
             <div className="home-card-icon"><IconImage size={32} /></div>
             <div className="home-card-title">选择文件</div>
             <div className="home-card-sub">只挑选其中一部分照片</div>
           </button>
         </div>
-        <label className="home-ai-toggle" title="关闭后只抽预览图和 EXIF,跳过鸟类识别/眼部清晰度/美学评分,几万张照片会快很多;之后随时可以对已导入的文件夹「重跑 AI」补上">
-          <input type="checkbox" checked={runAi} onChange={e => setRunAi(e.target.checked)} disabled={disabled} />
-          导入时进行 AI 分析(鸟类识别/评分,量大会较慢)
-        </label>
+        <div className="home-scan-mode" title="选低一档也没关系:之后随时可以在工作区用「快速扫描」或「重跑 AI」补上">
+          <span>扫描方式</span>
+          {SCAN_MODES.map(m => (
+            <button key={m.key} className={'chip' + (mode === m.key ? ' active' : '')} aria-pressed={mode === m.key}
+              onClick={() => setMode(m.key)} disabled={disabled}>{m.label}</button>
+          ))}
+        </div>
+        <div className="home-scan-hint">{SCAN_MODES.find(m => m.key === mode).hint}</div>
         {busy && <div className="home-busy">正在扫描，请稍候…</div>}
       </div>
 

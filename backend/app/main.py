@@ -105,6 +105,7 @@ class ScanReq(BaseModel):
     folder: Optional[str] = None
     files: Optional[list[str]] = None
     run_ai: bool = True
+    turbo: bool = False  # thumbnails + EXIF only; implies no AI
 
 
 @app.post("/api/scan")
@@ -115,7 +116,7 @@ def start_scan(req: ScanReq) -> dict:
         prev = _scan_state.get("thread")
         if prev and prev.is_alive():
             raise HTTPException(409, "another scan is in progress")
-        progress = ScanProgress(run_ai=req.run_ai)
+        progress = ScanProgress(run_ai=req.run_ai and not req.turbo, turbo=req.turbo)
         _scan_state["progress"] = progress
         # Resolve the folder up front (from files' common parent if needed) so
         # /api/scan/status reports the right folder even mid-scan.
@@ -281,7 +282,13 @@ def similar_groups(folder: Optional[str] = None, threshold: int = 16) -> dict:
                 "is_cluster_best": bool(s["is_cluster_best"]),
             })
         out_groups.append({"size": g["size"], "shots": items})
-    return {"groups": out_groups, "threshold": threshold}
+    with tx() as conn:
+        unscored = conn.execute(
+            "SELECT COUNT(DISTINCT shot_key) FROM photos WHERE folder_id=? AND deleted_at IS NULL "
+            "AND analyzed_at IS NOT NULL AND phash IS NULL AND error IS NULL",
+            (row["id"],),
+        ).fetchone()[0]
+    return {"groups": out_groups, "threshold": threshold, "unscored": unscored}
 
 
 @app.get("/api/clusters")
@@ -1679,7 +1686,7 @@ class RecomputeReq(BaseModel):
 @app.post("/api/recompute")
 def recompute(req: RecomputeReq) -> dict:
     """Re-run clustering + ratings (optionally re-runs AI) without rescanning files."""
-    from app.core.scanner import _cluster_photos, _apply_ratings
+    from app.core.scanner import _cluster_photos, _apply_ratings, analyze_files, unscored_paths
 
     folder = _normalize(req.folder)
     with tx() as conn:
@@ -1706,6 +1713,17 @@ def recompute(req: RecomputeReq) -> dict:
                     with WakeLock():
                         try:
                             from app.core.ai_pipeline import run_ai_for_folder
+                            # Turbo-scanned photos still lack sharpness / phash.
+                            todo = unscored_paths(fid)
+                            if todo:
+                                stopped = analyze_files(fid, todo, progress)
+                                _cluster_photos(fid)
+                                if stopped:
+                                    _apply_ratings(fid, skill=req.preset)
+                                    progress.phase = "cancelled"
+                                    return
+                                progress.done = progress.total = 0
+                                progress.phase = "ai_analyzing"
                             def _cb(d, t):
                                 progress.done = d; progress.total = t
                             run_ai_for_folder(fid, on_progress=_cb)

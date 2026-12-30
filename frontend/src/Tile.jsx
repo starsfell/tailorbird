@@ -6,7 +6,8 @@ const REFINE_TAG = '精修'
 const KEEP_TAG = '保留'
 
 function Stars({ n }) {
-  if (n == null || n < 0) return <span className="badge">无鸟</span>
+  if (n == null) return null   // 极速扫描:没算过星级
+  if (n < 0) return <span className="badge">无鸟</span>
   return <span className="stars">{'★'.repeat(n)}{'☆'.repeat(3 - n)}</span>
 }
 

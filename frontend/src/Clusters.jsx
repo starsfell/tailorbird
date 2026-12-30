@@ -27,10 +27,10 @@ export function Clusters({ shots, selected, setSelected, onOpen }) {
     })
   }
 
-  const selectNonBest = (group) => {
+  const clearGroup = (group) => {
     setSelected(prev => {
       const next = new Set(prev)
-      for (const s of group.shots) if (!s.is_cluster_best) next.add(s.primary_id)
+      for (const s of group.shots) next.delete(s.primary_id)
       return next
     })
   }
@@ -57,7 +57,7 @@ export function Clusters({ shots, selected, setSelected, onOpen }) {
           <div className="cluster-head">
             <span>组 #{g.cid} · {g.shots.length} 张</span>
             <button onClick={() => selectGroupAll(g)} title="选中本组全部">全选本组</button>
-            <button onClick={() => selectNonBest(g)}>选中本组非最佳</button>
+            <button onClick={() => clearGroup(g)} disabled={!g.shots.some(s => selected.has(s.primary_id))} title="取消本组的选中">清除选择</button>
           </div>
           <div className="cluster-row">
             {g.shots.map(s => (

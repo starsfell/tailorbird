@@ -257,7 +257,7 @@ export function Compare({ shots, onClose, onDelete, onRemove, onBatchDelete, onB
         {shots.map(s => {
           const eye = s.eye_sharpness == null ? null : s.eye_sharpness.toFixed(2)
           const subj = s.subject_sharpness == null ? '—' : s.subject_sharpness.toFixed(2)
-          const stars = s.rating == null || s.rating < 0
+          const stars = s.rating == null ? '未评分' : s.rating < 0
             ? '— 无鸟 —'
             : ('★'.repeat(s.rating) + '☆'.repeat(3 - s.rating))
           return (

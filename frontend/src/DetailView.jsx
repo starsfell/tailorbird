@@ -145,7 +145,8 @@ function TagBar({ primaryId, tags, setTags, allTags, onTagsRefresh }) {
 }
 
 function Stars({ n }) {
-  if (n == null || n < 0) return <span style={{color:'var(--muted)'}}>无鸟</span>
+  if (n == null) return <span style={{color:'var(--muted)'}}>未评分</span>
+  if (n < 0) return <span style={{color:'var(--muted)'}}>无鸟</span>
   return <span style={{color:'#ffd970'}}>{'★'.repeat(n)}{'☆'.repeat(3 - n)}</span>
 }
 

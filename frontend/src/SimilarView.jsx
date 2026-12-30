@@ -7,6 +7,7 @@ import { Tile } from './Tile.jsx'
 // would miss.
 export function SimilarView({ folder, selected, setSelected, onOpen, refreshTick = 0 }) {
   const [groups, setGroups] = useState([])
+  const [unscored, setUnscored] = useState(0)
   const [threshold, setThreshold] = useState(24)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
@@ -16,7 +17,7 @@ export function SimilarView({ folder, selected, setSelected, onOpen, refreshTick
     setLoading(true); setError(null)
     const ctrl = new AbortController()
     api.similarGroups(folder, threshold)
-      .then(r => { if (!ctrl.signal.aborted) setGroups(r.groups) })
+      .then(r => { if (!ctrl.signal.aborted) { setGroups(r.groups); setUnscored(r.unscored || 0) } })
       .catch(e => { if (!ctrl.signal.aborted) setError(e.message) })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
     return () => ctrl.abort()
@@ -60,7 +61,12 @@ export function SimilarView({ folder, selected, setSelected, onOpen, refreshTick
         </span>
       </div>
       {error && <div style={{color:'var(--warn)', fontSize:12}}>错误: {error}</div>}
-      {!loading && groups.length === 0 && !error && (
+      {!loading && unscored > 0 && (
+        <div style={{color:'var(--muted)', fontSize:12, marginBottom:8}}>
+          有 {unscored} 张是极速扫描的,还没算相似度。点顶部「快速扫描」可以补上。
+        </div>
+      )}
+      {!loading && groups.length === 0 && !error && unscored === 0 && (
         <div className="empty">没有找到相似图片组(可尝试调高阈值)</div>
       )}
       {groups.map((g, idx) => (

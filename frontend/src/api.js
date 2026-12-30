@@ -12,11 +12,12 @@ async function req(path, opts = {}) {
   return res.json()
 }
 
+// 扫描方式 mode: 'ai' = 扫描+AI, 'fast' = 快速扫描(不跑 AI), 'turbo' = 极速扫描(只出缩略图和拍摄参数)
 export const api = {
-  startScan: (folder, runAi = true) =>
-    req('/api/scan', { method: 'POST', body: JSON.stringify({ folder, run_ai: runAi }) }),
-  startScanFiles: (files, runAi = true) =>
-    req('/api/scan', { method: 'POST', body: JSON.stringify({ files, run_ai: runAi }) }),
+  startScan: (folder, mode = 'ai') =>
+    req('/api/scan', { method: 'POST', body: JSON.stringify({ folder, run_ai: mode === 'ai', turbo: mode === 'turbo' }) }),
+  startScanFiles: (files, mode = 'ai') =>
+    req('/api/scan', { method: 'POST', body: JSON.stringify({ files, run_ai: mode === 'ai', turbo: mode === 'turbo' }) }),
   scanStatus: () => req('/api/scan/status'),
   cancelScan: () => req('/api/scan/cancel', { method: 'POST' }),
   listShots: (params = {}) => {

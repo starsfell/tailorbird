@@ -135,10 +135,10 @@ export function Grid({ shots, selected, setSelected, onOpen, focusIds }) {
   const stableToggle = useCallback((id, e) => latestRef.current.click(id, e), [])
   const stableOpen = useCallback((shot) => latestRef.current.open?.(shot), [])
 
-  const selectGroupNonBest = (group) => {
+  const clearGroup = (group) => {
     setSelected(prev => {
       const next = new Set(prev)
-      for (const s of group.shots) if (!s.is_cluster_best) next.add(s.primary_id)
+      for (const s of group.shots) next.delete(s.primary_id)
       return next
     })
   }
@@ -190,7 +190,7 @@ export function Grid({ shots, selected, setSelected, onOpen, focusIds }) {
             {g.shots.length > 1 && (
               <>
                 <button onClick={() => selectGroupAll(g)} title="选中本组全部">全选本组</button>
-                <button onClick={() => selectGroupNonBest(g)}>选中本组非最佳</button>
+                <button onClick={() => clearGroup(g)} disabled={!g.shots.some(s => selected.has(s.primary_id))} title="取消本组的选中">清除选择</button>
               </>
             )}
           </div>
