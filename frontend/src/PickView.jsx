@@ -17,6 +17,20 @@ const ZOOM_MAX = 4
 const ZOOM_STEP = 0.5
 const TILE_ASPECT = 4 / 3     // 与 .tile 的 aspect-ratio 一致
 
+const SORTS = [
+  { key: 'time', label: '拍摄时间' },
+  { key: 'clarity', label: '总分' },
+  { key: 'eye_score', label: '眼睛' },
+  { key: 'body_score', label: '身体' },
+]
+const loadSort = () => {
+  try {
+    const v = JSON.parse(localStorage.getItem('pickSort'))
+    if (SORTS.some(s => s.key === v?.key)) return { key: v.key, desc: !!v.desc }
+  } catch {}
+  return { key: 'clarity', desc: true }
+}
+
 const clampSize = (v) => Math.min(SIZE_MAX, Math.max(SIZE_MIN, v))
 const clampZoom = (v) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(v * 10) / 10))
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
@@ -62,6 +76,18 @@ export function PickView({ shots, selected, setSelected, onOpen, onGrade, reject
   })
   useEffect(() => { try { localStorage.setItem('pickTileSize', String(size)) } catch {} }, [size])
   const [gradeFilter, setGradeFilter] = useState('all')   // 'all' | 'none' | 'A'…'D' | 'rejected'
+  const [sort, setSort] = useState(loadSort)
+  useEffect(() => { try { localStorage.setItem('pickSort', JSON.stringify(sort)) } catch {} }, [sort])
+  // 再点一次当前项 = 正序/倒序互换;换一项时,分数从高到低、时间从早到晚
+  const pickSort = (key) => setSort(prev => prev.key === key ? { key, desc: !prev.desc } : { key, desc: key !== 'time' })
+  const [showGrades, setShowGrades] = useState(() => {
+    try { return localStorage.getItem('pickShowGrades') === '1' } catch { return false }
+  })
+  useEffect(() => { try { localStorage.setItem('pickShowGrades', showGrades ? '1' : '0') } catch {} }, [showGrades])
+  const toggleGrades = () => {
+    if (showGrades && gradeFilter !== 'rejected') setGradeFilter('all')   // 收起后不留看不见的筛选
+    setShowGrades(!showGrades)
+  }
   const [zoom, setZoom] = useState(() => {
     try { return clampZoom(Number(localStorage.getItem('pickZoom')) || 1) } catch { return 1 }
   })
@@ -142,11 +168,25 @@ export function PickView({ shots, selected, setSelected, onOpen, onGrade, reject
   // 「未选中」看空了就回到全部
   useEffect(() => { if (gradeFilter === 'rejected' && rejected.length === 0) setGradeFilter('all') }, [gradeFilter, rejected.length])
 
+  // 分数没算完先按时间排,算完再一次排好,免得边算边跳
+  const waiting = sort.key !== 'time' && !scoreState.error &&
+    sorted.some(s => !s.clarity_done && !scores[s.primary_id])
   const visible = useMemo(() => {
-    if (gradeFilter === 'rejected') return rejected
-    if (gradeFilter === 'all') return kept
-    return kept.filter(s => (gradeOf(s)?.key ?? 'none') === gradeFilter)
-  }, [kept, rejected, gradeFilter])
+    const list = gradeFilter === 'rejected' ? rejected
+      : gradeFilter === 'all' ? kept
+      : kept.filter(s => (gradeOf(s)?.key ?? 'none') === gradeFilter)
+    if (sort.key === 'time') return sort.desc ? [...list].reverse() : list
+    if (waiting) return list
+    const shown = s => relById[s.primary_id]?.[sort.key]
+    const raw = s => scores[s.primary_id]?.[sort.key] ?? s[sort.key] ?? 0
+    const dir = sort.desc ? -1 : 1
+    return [...list].sort((a, b) => {
+      const x = shown(a), y = shown(b)
+      if (x == null || y == null) return (x == null) - (y == null)   // 没分数的总在最后
+      if (x !== y) return dir * (x - y)
+      return a.cluster_id === b.cluster_id ? dir * (raw(a) - raw(b)) : 0
+    })
+  }, [kept, rejected, gradeFilter, sort, waiting, relById, scores])
 
   // 缩放快捷键:- / = 缩小放大格子
   useEffect(() => {
@@ -238,14 +278,22 @@ export function PickView({ shots, selected, setSelected, onOpen, onGrade, reject
   return (
     <div className="pick-view">
       <div className="grid-sort-bar chips pick-bar">
-        <span style={{color:'var(--muted)', fontSize:11}}>选片 {kept.length} 张 · 等级:</span>
-        <button className={'chip' + (gradeFilter === 'all' ? ' active' : '')} onClick={() => setGradeFilter('all')}>
+        <span style={{color:'var(--muted)', fontSize:11}}>选片 {kept.length} 张 · 排序:</span>
+        {SORTS.map(({ key, label }) => (
+          <button key={key} className={'chip pick-sort' + (sort.key === key ? ' active' : '')} onClick={() => pickSort(key)}
+            title={key === 'time' ? '按拍摄时间排;再点一次换方向' : `按${label}分排;再点一次换方向。没有分数的排在最后`}>
+            {label}{sort.key === key ? (sort.desc ? ' ↓' : ' ↑') : ''}
+          </button>
+        ))}
+        <button className={'chip pick-grade-toggle' + (showGrades ? ' active' : '')} onClick={toggleGrades} style={{marginLeft:10}}
+          title="显示或收起 A/B/C/D 等级按钮和筛选。收起时已打的等级还在,1/2/3/4 也照常能打">等级 {showGrades ? '收起' : '显示'}</button>
+        {(showGrades || rejected.length > 0) && <button className={'chip' + (gradeFilter === 'all' ? ' active' : '')} onClick={() => setGradeFilter('all')}>
           全部 {kept.length}
-        </button>
-        <button className={'chip' + (gradeFilter === 'none' ? ' active' : '')} onClick={() => setGradeFilter('none')}>
+        </button>}
+        {showGrades && <button className={'chip' + (gradeFilter === 'none' ? ' active' : '')} onClick={() => setGradeFilter('none')}>
           未评 {counts.none}
-        </button>
-        {GRADES.map(g => (
+        </button>}
+        {showGrades && GRADES.map(g => (
           <button
             key={g.key}
             className={'chip' + (gradeFilter === g.key ? ' active' : '')}
@@ -267,7 +315,7 @@ export function PickView({ shots, selected, setSelected, onOpen, onGrade, reject
         )}
         {scoreState.left > 0 && (
           <span style={{color:'var(--muted)', fontSize:11}}>
-            {scoreState.error ? '清晰度没算完,重新进选片页会接着算' : `算清晰度,还剩 ${scoreState.left} 张…`}
+            {scoreState.error ? '清晰度没算完,重新进选片页会接着算' : `算清晰度,还剩 ${scoreState.left} 张…${waiting ? '算完自动排序' : ''}`}
           </span>
         )}
         <span className="pick-size" style={{marginLeft:'auto'}} title="联动放大:对准鸟眼(没有则鸟身/中心);⌘+滚轮 或 [ ] 调,放大后可拖动">
@@ -294,7 +342,7 @@ export function PickView({ shots, selected, setSelected, onOpen, onGrade, reject
         </span>
       </div>
       <div style={{fontSize:11, color:'var(--muted)', margin:'0 0 10px'}}>
-        单击选 · Shift 范围选 · 双击/Space 看大图 · 1/2/3/4 给选中打 A/B/C/D(再按一次取消)· 0 清除等级 · X 未选中(从选片里藏起来,不删)· −/= 格子大小 · [ ] 或 ⌘+滚轮 联动放大(放大后可拖动)· \ 还原 · Y 回网格
+        单击选 · Shift 范围选 · 双击/Space 看大图{showGrades && ' · 1/2/3/4 给选中打 A/B/C/D(再按一次取消)· 0 清除等级'} · X 未选中(从选片里藏起来,不删)· −/= 格子大小 · [ ] 或 ⌘+滚轮 联动放大(放大后可拖动)· \ 还原 · Y 回网格
       </div>
       {visible.length === 0 ? (
         <div className="empty">{gradeFilter === 'all' && rejected.length > 0 ? '这批都标成未选中了' : '这个等级下没有照片'}</div>
@@ -326,7 +374,7 @@ export function PickView({ shots, selected, setSelected, onOpen, onGrade, reject
                 }}
               >
                 <div className="grade-dots" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
-                  {GRADES.map(g => {
+                  {showGrades && GRADES.map(g => {
                     const on = grade?.key === g.key
                     return (
                       <button
