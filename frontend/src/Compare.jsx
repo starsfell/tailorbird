@@ -7,6 +7,7 @@ import { IconFolder } from './Icons.jsx'
 
 const ZOOM_DEFAULT = 5.0  // 500%
 const COMPARE_SOURCE_PX = 6400
+const DIFF_MAX = 9         // 与后端 diff.MAX_SHOTS 一致
 const REFINE_TAG = '精修'   // 与 App.jsx 一致:批量"精修"标签名
 const KEEP_TAG = '保留'     // 与 App.jsx 一致:批量"保留"标签名
 
@@ -144,6 +145,71 @@ export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchD
     setBases(prev => ({ ...prev, [s.primary_id]: b }))
   }, [])
 
+  // 看差异:圈出每张明显比其他几张清楚的羽毛。只是显示,不影响分数。
+  const [diffOn, setDiffOn] = useState(false)
+  const [diff, setDiff] = useState({ state: 'idle', items: {} })   // idle | loading | done | error
+  const diffFitRef = useRef(false)
+  const diffSeenRef = useRef({})
+  const canDiff = pickableShots.length >= 2 && pickableShots.length <= DIFF_MAX
+  const diffIds = pickableShots.map(s => s.primary_id).join(',')
+  const diffReady = diffOn && canDiff && !(scoreIds && scoreState !== 'error')   // 等清晰度分算完,免得算两遍
+  const toggleDiff = () => {
+    if (!diffOn && !canDiff) return
+    diffFitRef.current = !diffOn
+    setDiffOn(!diffOn)
+  }
+  useEffect(() => {
+    if (!diffReady) return
+    let alive = true
+    diffSeenRef.current = {}
+    setDiff({ state: 'loading', items: {} })
+    api.clarityDiff(diffIds.split(',').map(Number))
+      .then(r => { if (alive) setDiff({ state: 'done', items: Object.fromEntries(r.items.map(i => [i.primary_id, i])) }) })
+      .catch(() => { if (alive) setDiff({ state: 'error', items: {} }) })
+    return () => { alive = false }
+  }, [diffReady, diffIds])
+  // 刚打开时退到能看见整只鸟,不然圈出来的地方多半在画面外
+  useEffect(() => {
+    if (!diffFitRef.current || diff.state !== 'done' || !linked) return
+    const views = pickableShots.map(s => {
+      const box = diff.items[s.primary_id]?.box, base = bases[s.primary_id]
+      return box && base?.w ? { s, box, base } : null
+    }).filter(Boolean)
+    if (views.length === 0) return
+    diffFitRef.current = false
+    touchedRef.current = true
+    const scale = Math.max(1, 0.85 * Math.min(...views.map(v => Math.min(1 / v.box[2], 1 / v.box[3]))))
+    const { s, box, base } = views[0]
+    const [ax, ay] = anchorFor(s)
+    setShared({
+      scale,
+      offsetX: -scale * base.w * (box[0] + box[2] / 2 - ax),
+      offsetY: -scale * base.h * (box[1] + box[3] / 2 - ay),
+    })
+  }, [diff, bases, linked])
+  // 点「更清楚 N 处」:依次放大到这张的下一处
+  const showNextDiff = (s) => {
+    const regions = diff.items[s.primary_id]?.regions || []
+    const base = bases[s.primary_id]
+    if (!regions.length || !base?.w) return
+    const i = (diffSeenRef.current[s.primary_id] ?? -1) + 1
+    diffSeenRef.current[s.primary_id] = i
+    const [cx, cy] = regions[i % regions.length].center
+    touchedRef.current = true
+    const x = -ZOOM_DEFAULT * base.w * (cx - 0.5), y = -ZOOM_DEFAULT * base.h * (cy - 0.5)
+    if (!linked) {
+      setIndepT(prev => ({ ...prev, [s.primary_id]: { scale: ZOOM_DEFAULT, x, y } }))
+      return
+    }
+    const [ax, ay] = anchorFor(s)
+    setShared({
+      scale: ZOOM_DEFAULT,
+      offsetX: x + ZOOM_DEFAULT * base.w * (ax - 0.5),
+      offsetY: y + ZOOM_DEFAULT * base.h * (ay - 0.5),
+    })
+  }
+  const diffLabel = !diffOn || !canDiff ? '看差异' : diff.state === 'error' ? '对比失败' : diff.state === 'done' ? '关闭差异' : '对比中…'
+
   const resetView = () => {
     touchedRef.current = false
     setShared({ scale: ZOOM_DEFAULT, offsetX: 0, offsetY: 0 })
@@ -185,6 +251,7 @@ export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchD
         else onClose()
       }
       else if (k === 's' || k === 'k') setLinked(v => !v)   // 联动
+      else if (k === 'v') toggleDiff()   // 看差异
       else if (e.key === '0') resetView()
       else if (k === 'r' || k === 'u') {   // Finder
         // Reveal the first picked, else the first non-stack compared shot.
@@ -212,7 +279,7 @@ export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchD
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, shots, pickedIds, onUndo])
+  }, [onClose, shots, pickedIds, onUndo, diffOn])
 
   const n = shots.length
   const cols = n <= 1 ? 1 : n <= 4 ? 2 : 3
@@ -225,7 +292,7 @@ export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchD
             对比 {n} 张 · {linked ? '联动 (500% 对鸟眼/鸟身/中心)' : '独立操作'}
           </div>
           <div style={{fontSize:11, color:'var(--muted)', marginTop:2}}>
-            点格子标题栏加入多选(图片区不受影响,可自由拖动) · 全选 A/O · 删选 D/J · 删除全部 P · 撤销 Z · Finder R/U · 联动 S/K · 0 重置 · Esc 关闭
+            点格子标题栏加入多选(图片区不受影响,可自由拖动) · 全选 A/O · 删选 D/J · 删除全部 P · 撤销 Z · Finder R/U · 联动 S/K · 看差异 V · 0 重置 · Esc 关闭
           </div>
         </div>
         <div style={{display:'flex', gap:8, alignItems:'center'}}>
@@ -285,6 +352,8 @@ export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchD
               <button onClick={() => setExposure(0)} style={{ padding: '2px 6px' }} title="重置曝光">⟲</button>
             )}
           </div>
+          <button className={diffOn && canDiff ? 'success' : ''} disabled={!diffOn && !canDiff} onClick={toggleDiff}
+            title={canDiff ? '圈出每张明显更清楚的羽毛,线越亮越值得看;眼睛不参与 (V)' : `需要 2 到 ${DIFF_MAX} 张照片`}>{diffLabel}</button>
           <button onClick={resetView}>0 重置</button>
           <button onClick={() => setLinked(v => !v)}>{linked ? '解除联动' : '开启联动'}</button>
           <button onClick={() => onUndo?.()} title="撤销上一步移走/删除 (Z)">↩ 撤销</button>
@@ -338,6 +407,17 @@ export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchD
                     })}
                   </span>
                 )}
+                {diffOn && canDiff && diff.state === 'done' && diff.items[s.primary_id] && (() => {
+                  const { aligned, regions } = diff.items[s.primary_id]
+                  if (!aligned) return <span className="cmp-diff">姿势不同,没法对比</span>
+                  if (!regions.length) return <span className="cmp-diff">没有明显更清楚的地方</span>
+                  return (
+                    <button className="cmp-diff on" onClick={() => showNextDiff(s)}
+                      title={'点击依次放大查看\n' + regions.map((r, i) => `第 ${i + 1} 处:细节多约 ${r.gain}%`).join('\n')}>
+                      更清楚 {regions.length} 处 ›
+                    </button>
+                  )
+                })()}
                 <span style={{display:'flex', gap:6, alignItems:'center'}}>
                   {!s.isStackResult && (
                     <>
@@ -379,7 +459,18 @@ export function Compare({ shots, onClose, onScored, onDelete, onRemove, onBatchD
                 transform={transformForShot(s)}
                 onTransform={(nt) => reportFromShot(s, nt)}
                 filter={exposureFilter}
-              />
+              >
+                {diffOn && canDiff && diff.items[s.primary_id]?.regions.length > 0 && (
+                  // 换 key 重建图层:否则放大后浏览器只是拉伸旧图层,线会有锯齿
+                  <svg key={Math.ceil(transformForShot(s)?.scale || 1)} className="diff-marks" viewBox="0 0 1 1" preserveAspectRatio="none">
+                    {diff.items[s.primary_id].regions.map((r, i) => (
+                      <polygon key={i} points={r.points.map(p => p.join(',')).join(' ')}
+                        strokeWidth={2 / (transformForShot(s)?.scale || 1)}
+                        strokeOpacity={Math.min(1, 0.4 + r.weight * 0.5 + r.gain / 200)} />
+                    ))}
+                  </svg>
+                )}
+              </PanZoom>
             </div>
           )
         })}

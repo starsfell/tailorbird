@@ -297,6 +297,33 @@ def clarity_for_photos(req: ClarityReq) -> dict:
     ]}
 
 
+@app.post("/api/clarity/diff")
+def clarity_diff(req: ClarityReq) -> dict:
+    """Compare view: outlines of where each shot is clearly sharper than the others."""
+    from app.core import diff
+
+    ids = list(dict.fromkeys(req.photo_ids))
+    if not 2 <= len(ids) <= diff.MAX_SHOTS:
+        raise HTTPException(400, f"pick 2 to {diff.MAX_SHOTS} photos")
+    scored = {i["primary_id"]: i for i in clarity_for_photos(ClarityReq(photo_ids=ids))["items"]}
+    shots = []
+    with tx() as conn:
+        for pid in ids:
+            row = _pick_render_row(conn, pid, "path, orientation, focus_point") if pid in scored else None
+            if not row or not Path(row["path"]).is_file():
+                continue
+            s = scored[pid]
+            shots.append({"id": pid, "total": s["clarity"] or 0, "path": row["path"],
+                          "orientation": row["orientation"], "focus": _json_or_none(row["focus_point"]),
+                          "eye": s["zoom_xy"] if s["eye_score"] is not None else None})
+    shots.sort(key=lambda s: -s["total"])
+    try:
+        items = diff.compare(shots) if len(shots) > 1 else []
+    except Exception as e:
+        raise HTTPException(500, f"diff failed: {type(e).__name__}: {e}")
+    return {"items": [{"primary_id": s["id"], **r} for s, r in zip(shots, items)]}
+
+
 class ClarityFolderReq(BaseModel):
     folder: str
 

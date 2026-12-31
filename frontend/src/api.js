@@ -29,6 +29,8 @@ export const api = {
   },
   clarity: (photo_ids) =>
     req('/api/clarity', { method: 'POST', body: JSON.stringify({ photo_ids }) }),
+  clarityDiff: (photo_ids) =>
+    req('/api/clarity/diff', { method: 'POST', body: JSON.stringify({ photo_ids }) }),
   clarityFolder: (folder) =>
     req('/api/clarity/folder', { method: 'POST', body: JSON.stringify({ folder }) }),
   photoDetail: (id) => req(`/api/photo/${id}/detail`),

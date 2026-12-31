@@ -175,6 +175,14 @@ def _body_score(full, mask, k, box, eye, size) -> float | None:
     return float(_BODY_SCALE * np.sqrt(by_contrast * by_light))
 
 
+def _af_point(focus: dict | None, orientation, size: tuple[int, int]) -> tuple[float, float] | None:
+    """The camera's AF point in pixels of the upright image."""
+    if not (focus and focus.get("image_w") and focus.get("image_h")):
+        return None
+    nx, ny = orient.map_point([focus["x"] / focus["image_w"], focus["y"] / focus["image_h"]], orientation)
+    return nx * size[0], ny * size[1]
+
+
 def score_image(path: Path, orientation=None, focus: dict | None = None) -> dict:
     img, _ = load_scan_preview(path)
     img = orient.rotate_image(img, orientation)     # the detectors expect upright birds
@@ -183,10 +191,7 @@ def score_image(path: Path, orientation=None, focus: dict | None = None) -> dict
     full = np.asarray(img.convert("L"))
     k = img.size[0] / small.size[0]
 
-    af = None
-    if focus and focus.get("image_w") and focus.get("image_h"):
-        nx, ny = orient.map_point([focus["x"] / focus["image_w"], focus["y"] / focus["image_h"]], orientation)
-        af = (nx * small.size[0], ny * small.size[1])
+    af = _af_point(focus, orientation, small.size)
 
     kp = None
     with _model_lock:
